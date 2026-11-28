@@ -1,13 +1,12 @@
 # Quiddre Video
 
-一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，非商用、开源。
-
-![界面](assets/ui.png)
+参考剪映专业版的架构思路做的 Windows 视频剪辑软件。C# WPF + FFmpeg，非商用、MIT 开源。
 
 ## 它和剪映的关系
 
-剪映专业版的运行逻辑大致分五层：启动器 + 差量热更新、Qt6/QML + CEF 壳、自研 VE 渲染引擎 + FFmpeg 媒体层、本地 AI 模型库、以及"一个草稿一个文件夹"的数据层。
-Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 GPU 引擎，而是把整条时间线翻译成一条 FFmpeg filter graph，预览和导出共用同一套图。
+剪映的运行逻辑大致分五层：启动器 + 差量热更新、Qt6/QML + CEF 外壳、自研 VE 渲染引擎 + FFmpeg 媒体层、本地 AI 模型库、以及"一个草稿一个文件夹"的数据层。
+
+Quiddre Video 复刻的是**工程结构与交互逻辑**，不是自研 GPU 引擎：整条时间线被翻译成一条 FFmpeg filter graph，预览和导出共用同一套图。
 
 | 剪映 | Quiddre Video |
 | --- | --- |
@@ -20,32 +19,21 @@ Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 G
 
 ## 功能
 
-**剪辑**
-- 多轨时间线：拖动移动、拖边缘裁剪、吸附（0.1s / 片段边缘 / 播放头）、滚轮平移、Ctrl+滚轮缩放
-- 素材拖放或双击上轨，自动避让重叠
-- 分割（`Ctrl+S`）、删除（`Delete`）、撤销（`Ctrl+Z`）
-- 方向键 ±1 秒定位，`Shift` 精细 ±0.1 秒，空格播放/暂停
+剪辑：多轨时间线（拖动移动、拖边缘裁剪、0.1s/片段边缘/播放头吸附、滚轮平移、Ctrl+滚轮缩放），素材拖放或双击上轨并自动避让重叠，分割 `Ctrl+S`、删除 `Delete`、撤销 `Ctrl+Z`，方向键 ±1 秒定位（Shift 精细 ±0.1 秒），空格播放/暂停。
 
-**画面**
-- 位置 X/Y、缩放、旋转、不透明度
-- 亮度 / 对比度 / 饱和度 / 色温
-- 淡入淡出、叠化转场（4.1 版 FFmpeg 没有 xfade，用叠层 alpha 渐入实现）
+画面：X/Y 偏移、缩放、旋转、不透明度，亮度/对比度/饱和度/色温，淡入淡出与叠化转场。
 
-**文字**
-- 内容、字号、颜色、纵向位置、描边阴影，中文用系统黑体渲染
+文字：内容、字号、颜色、纵向位置，中文用系统黑体渲染。
 
-**音频**
-- 音量、变速（自动 atempo 串联，支持 0.25x–4x）、淡入淡出、静音
+音频：音量、变速（atempo 串联，0.25x–4x）、淡入淡出。
 
-**导出**
-- 跟随项目 / 1080p / 720p / 4K，24/30/60fps，CRF 16/20/26
-- 视频 H.264，音频 AAC，`+faststart`
+导出：跟随项目 / 1080p / 720p / 4K，24/30/60fps，CRF 16/20/26；H.264 + AAC，`+faststart`。
 
-**AI（本地，不联网）**
-- 语音转字幕：Whisper.net + ggml 模型，识别结果直接铺到文字轨
-- 离线配音：Windows SAPI 中文音色（Huihui / Kangkang / Yaoyao），生成 WAV 进音频轨
-- 删除静音停顿：`silencedetect` 找空白段，ripple 重排（限原速片段）
-- 按镜头切分：`select=gt(scene,...)` 找切点，自动分段
+AI（纯本地，不联网）：
+- 语音转字幕：Whisper.net + ggml 模型，结果直接铺到文字轨
+- 离线配音：Windows SAPI 中文音色（Huihui / Kangkang / Yaoyao），WAV 进音频轨
+- 删除静音停顿：`silencedetect` 找空白段并 ripple 重排（限原速片段）
+- 按镜头切分：`select=gt(scene,...)` 找切点自动分段
 
 ## 目录结构
 
@@ -61,9 +49,7 @@ QuiddreVideo/
 ├─ TimelineView.cs               自绘多轨时间线
 ├─ AiTools.cs                    Whisper 转写、SAPI 配音、模型下载
 ├─ Dialogs.cs                    导出/设置/配音/进度窗
-├─ SelfTest.cs                   无界面全链路自检
-├─ assets/                       图标、演示素材
-└─ tools/                        ffmpeg.exe、ffprobe.exe
+└─ SelfTest.cs                   无界面全链路自检
 ```
 
 ## 项目文件格式
@@ -81,39 +67,39 @@ QuiddreVideo/
 
 ## 构建
 
-需要 .NET 8 SDK。
+需要 .NET 8 SDK。仓库只放源码，不含二进制：`assets/`（图标、演示素材）与 `tools/`（ffmpeg.exe、ffprobe.exe）请自行放入工程根目录，csproj 会按存在性条件包含，缺失也能编译。
 
 ```powershell
 dotnet build
 dotnet run
 ```
 
-发布绿色版：
+发布自包含版本：
 
 ```powershell
 dotnet publish -c Release -r win-x64 --self-contained true -o publish
 ```
 
-FFmpeg 放在 `tools/` 下即可，也可以在"设置"里指定外部路径。要求 ffmpeg 带 `libx264`、`drawtext`、`loudnorm/atempo` 等常用滤镜；本项目自带的是 4.1.0 静态版。
+FFmpeg 要求带 `libx264`、`aac`、`drawtext`、`overlay`、`eq`、`fade`、`amix`、`silencedetect`；本项目自带的是 4.1.0 静态版（该版本没有 `xfade`，所以叠化用叠层 alpha 渐入实现）。
 
 ## 自检
 
-不打开界面，直接跑一遍"建项目 → 导入 → 排片 → 渲染预览 → 导出 → 抽帧 → AI"：
+不开界面直接跑一遍"建项目 → 导入 → 排片 → 渲染预览 → 导出 → 抽帧 → AI"：
 
 ```powershell
 QuiddreVideo.exe --selftest
 ```
 
-结果写入 `%TEMP%\quiddre_selftest.log`，退出码 0 表示通过。
+结果写入 `%TEMP%\quiddre_selftest.log`，退出码 0 表示通过。另有 `--open <项目目录>` 可直接指定项目启动。
 
 ## 已知限制
 
-- 预览是"渲染成代理块再播放"，不是实时 GPU 合成：改一下参数要等几秒重新出块
-- 转场只有叠化一种；FFmpeg 4.1 没有 `xfade`
+- 预览是"先渲染代理块再播放"，不是实时 GPU 合成，改参数要等几秒重新出块
+- 转场只有叠化；FFmpeg 4.1 没有 `xfade`
 - 不支持关键帧动画、蒙版、曲线变速、多时间线嵌套
-- 语音转字幕需要先下载 Whisper 模型（约 142MB），首次使用在 AI 工具里点下载
-- 只做了中文界面、中文默认字体（黑体）
+- 语音转字幕需先下载 Whisper 模型（约 142MB），在"AI 工具 → 下载语音模型"里下
+- 只做了中文界面，默认字体系统黑体
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。仅供学习与个人使用，作者不对商用后果负责。
+MIT，见 [LICENSE](LICENSE)。仅供学习与个人使用。
