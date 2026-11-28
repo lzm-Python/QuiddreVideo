@@ -348,3 +348,427 @@ namespace Quiddre
         }
 
         void OnZoomFit(object sender, RoutedEventArgs e) => Timeline.ZoomFit();
+
+        // ---------- 属性面板 ----------
+        void BuildProps(Clip c)
+        {
+            PropPanel.Children.Clear();
+            if (c == null)
+            {
+                PropPanel.Children.Add(Hint("在时间线上选中片段后可调整参数。"));
+                PropPanel.Children.Add(Hint("提示：视频轨道从下往上叠加，文字在最上层。"));
+                return;
+            }
+            PropPanel.Children.Add(Header(c.Kind == ClipKind.Text ? "文字片段" : c.Kind == ClipKind.Audio ? "音频片段" : "画面片段"));
+
+            if (c.Kind == ClipKind.Text)
+            {
+                PropPanel.Children.Add(LabelBox("内容"));
+                var tb = new TextBox
+                {
+                    Style = (Style)FindResource("DarkText"),
+                    Text = c.Text?.Content ?? "",
+                    AcceptsReturn = true,
+                    Height = 76,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 0, 0, 8)
+                };
+                tb.TextChanged += (s, e) =>
+                {
+                    if (_selected == null) return;
+                    PushUndo();
+                    _selected.Text ??= new TextSpec();
+                    _selected.Text.Content = tb.Text;
+                    MarkDirty();
+                };
+                PropPanel.Children.Add(tb);
+                PropPanel.Children.Add(SliderRow("字号", 16, 140, c.Text?.FontSize ?? 56, v => { c.Text.FontSize = v; }, "0"));
+                PropPanel.Children.Add(SliderRow("纵向位置", -400, 460, c.Text?.Y ?? 380, v => { c.Text.Y = v; }, "0"));
+                PropPanel.Children.Add(TextBoxRow("颜色 (#RRGGBB)", c.Text?.Color ?? "#FFFFFF", v =>
+                {
+                    if (v.StartsWith("#")) c.Text.Color = v;
+                }));
+            }
+            else
+            {
+                PropPanel.Children.Add(TextBoxRow("开始 (秒)", c.Start.ToString("0.00"), v =>
+                { if (double.TryParse(v, out var n)) { c.Start = Math.Max(0, n); } }, true));
+                PropPanel.Children.Add(TextBoxRow("时长 (秒)", c.Duration.ToString("0.00"), v =>
+                { if (double.TryParse(v, out var n)) { c.Duration = Math.Max(0.1, n); } }, true));
+                if (c.Kind != ClipKind.Audio)
+                {
+                    PropPanel.Children.Add(SliderRow("缩放", 0.1, 3, c.Scale, v => c.Scale = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("不透明度", 0, 1, c.Opacity, v => c.Opacity = v, "0.00"));
+                    PropPanel.Children.Add(TextBoxRow("X 偏移", c.X.ToString("0"), v => { if (double.TryParse(v, out var n)) c.X = n; }));
+                    PropPanel.Children.Add(TextBoxRow("Y 偏移", c.Y.ToString("0"), v => { if (double.TryParse(v, out var n)) c.Y = n; }));
+                    PropPanel.Children.Add(SliderRow("旋转", -180, 180, c.Rotation, v => c.Rotation = v, "0"));
+                }
+                if (c.Kind != ClipKind.Image)
+                    PropPanel.Children.Add(SliderRow("音量", 0, 2, c.Volume, v => c.Volume = v, "0.00"));
+                if (c.Kind != ClipKind.Text)
+                    PropPanel.Children.Add(SliderRow("变速", 0.25, 4, c.Speed, v => c.Speed = v, "0.00"));
+                if (c.Kind != ClipKind.Audio)
+                {
+                    PropPanel.Children.Add(SliderRow("淡入 (秒)", 0, 3, c.FadeIn, v => c.FadeIn = v, "0.0"));
+                    PropPanel.Children.Add(SliderRow("淡出 (秒)", 0, 3, c.FadeOut, v => c.FadeOut = v, "0.0"));
+                }
+            }
+
+            if (c.Kind == ClipKind.Video || c.Kind == ClipKind.Image)
+            {
+                PropPanel.Children.Add(Header("调色"));
+                PropPanel.Children.Add(SliderRow("亮度", -1, 1, c.Color.Brightness, v => c.Color.Brightness = v, "0.00"));
+                PropPanel.Children.Add(SliderRow("对比度", 0.3, 2, c.Color.Contrast, v => c.Color.Contrast = v, "0.00"));
+                PropPanel.Children.Add(SliderRow("饱和度", 0, 2.5, c.Color.Saturation, v => c.Color.Saturation = v, "0.00"));
+                PropPanel.Children.Add(SliderRow("色温", -1, 1, c.Color.Temperature, v => c.Color.Temperature = v, "0.00"));
+            }
+
+            if (c.Kind != ClipKind.Audio && c.Kind != ClipKind.Text)
+            {
+                PropPanel.Children.Add(Header("转场"));
+                var combo = new ComboBox { Style = (Style)FindResource("DarkCombo"), Margin = new Thickness(0, 0, 0, 6) };
+                combo.Items.Add("无");
+                combo.Items.Add("叠化");
+                combo.SelectedIndex = c.Transition?.Type == TransitionType.Dissolve ? 1 : 0;
+                combo.SelectionChanged += (s, e) =>
+                {
+                    if (_selected == null) return;
+                    PushUndo(true);
+                    _selected.Transition ??= new TransitionSpec();
+                    _selected.Transition.Type = combo.SelectedIndex == 1 ? TransitionType.Dissolve : TransitionType.None;
+                    MarkDirty();
+                };
+                PropPanel.Children.Add(combo);
+                PropPanel.Children.Add(SliderRow("叠化时长", 0, 2, c.Transition?.Duration ?? 0.5, v => { c.Transition ??= new TransitionSpec(); c.Transition.Duration = v; }, "0.0"));
+            }
+
+            var del = new Button { Style = (Style)FindResource("ToolBtn"), Content = "删除该片段", Margin = new Thickness(0, 16, 0, 0) };
+            del.Click += (s, e) => DeleteSelected();
+            PropPanel.Children.Add(del);
+        }
+
+        TextBlock Header(string t) => new TextBlock
+        {
+            Text = t, Foreground = (Brush)FindResource("Accent"), FontSize = 12, FontWeight = FontWeights.SemiBold,
+            Margin = new Thickness(0, 14, 0, 8)
+        };
+
+        TextBlock Hint(string t) => new TextBlock
+        {
+            Text = t, Foreground = (Brush)FindResource("Muted"), FontSize = 11, TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 8), LineHeight = 18
+        };
+
+        FrameworkElement LabelBox(string label) => new TextBlock
+        {
+            Text = label, Foreground = (Brush)FindResource("Muted"), FontSize = 11, Margin = new Thickness(0, 2, 0, 4)
+        };
+
+        FrameworkElement TextBoxRow(string label, string value, Action<string> apply, bool refresh = true)
+        {
+            var panel = new StackPanel { Margin = new Thickness(0, 2, 0, 6) };
+            panel.Children.Add(LabelBox(label));
+            var tb = new TextBox { Style = (Style)FindResource("DarkText"), Text = value };
+            tb.LostFocus += (s, e) => { apply(tb.Text); if (refresh) MarkDirty(); };
+            tb.KeyDown += (s, e) => { if (e.Key == Key.Enter) { apply(tb.Text); if (refresh) MarkDirty(); } };
+            panel.Children.Add(tb);
+            return panel;
+        }
+
+        FrameworkElement SliderRow(string label, double min, double max, double value, Action<double> apply, string fmt)
+        {
+            var grid = new Grid { Margin = new Thickness(0, 2, 0, 4) };
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(62) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
+            var lbl = new TextBlock { Text = label, Foreground = (Brush)FindResource("Muted"), FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+            var slider = new Slider { Minimum = min, Maximum = max, Value = value, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            var val = new TextBlock
+            {
+                Text = value.ToString(fmt, CultureInfo.InvariantCulture), Foreground = (Brush)FindResource("Fg"),
+                FontSize = 11, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right
+            };
+            var guard = false;
+            slider.ValueChanged += (s, e) =>
+            {
+                val.Text = e.NewValue.ToString(fmt, CultureInfo.InvariantCulture);
+                if (guard) return;
+                guard = true;
+                PushUndo();
+                apply(e.NewValue);
+                MarkDirty();
+                guard = false;
+            };
+            Grid.SetColumn(lbl, 0); Grid.SetColumn(slider, 1); Grid.SetColumn(val, 2);
+            grid.Children.Add(lbl); grid.Children.Add(slider); grid.Children.Add(val);
+            return grid;
+        }
+
+        // ---------- AI ----------
+        void OnAiMenu(object sender, RoutedEventArgs e)
+        {
+            var cm = new ContextMenu();
+            MenuItem Item(string title, Action act)
+            {
+                var mi = new MenuItem { Header = title };
+                mi.Click += (s, a) => act();
+                return mi;
+            }
+            cm.Items.Add(Item("语音转字幕", AiSubtitles));
+            cm.Items.Add(Item("生成配音（离线）", AiVoiceover));
+            cm.Items.Add(Item("删除静音停顿", AiRemoveSilence));
+            cm.Items.Add(Item("按镜头自动切分", AiSceneSplit));
+            cm.Items.Add(new Separator());
+            cm.Items.Add(Item("下载 / 更新语音模型", AiDownloadModel));
+            cm.PlacementTarget = BtnAi;
+            cm.IsOpen = true;
+        }
+
+        bool RequireClip()
+        {
+            if (_selected == null) { MessageBox.Show(this, "请先在时间线上选中一个视频或音频片段。"); return false; }
+            if (_selected.Kind == ClipKind.Text) { MessageBox.Show(this, "文字片段不支持该操作。"); return false; }
+            var mat = _ctx.FindMaterial(_selected.MaterialId);
+            if (mat == null || !File.Exists(mat.Path)) { MessageBox.Show(this, "素材文件缺失。"); return false; }
+            return true;
+        }
+
+        async void AiSubtitles()
+        {
+            if (!RequireClip()) return;
+            var model = Settings.Current.WhisperModel;
+            if (string.IsNullOrWhiteSpace(model) || !File.Exists(model))
+            {
+                model = AiTools.DefaultModelPath;
+                if (!File.Exists(model))
+                {
+                    if (MessageBox.Show(this, "尚未下载语音模型（约 142 MB），现在下载？", "语音转字幕",
+                        MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+                    if (!await DownloadModelFlow(model)) return;
+                }
+                Settings.Current.WhisperModel = model;
+                Settings.Save();
+            }
+            var clip = _selected;
+            var mat = _ctx.FindMaterial(clip.MaterialId);
+            var wav = Path.Combine(_ctx.TmpDir, "asr_" + Guid.NewGuid().ToString("N") + ".wav");
+            Status("提取音频…");
+            Ffmpeg.ExtractWav(mat.Path, wav, 0);
+            if (!File.Exists(wav)) { Status("音频提取失败"); return; }
+            var win = new ProgressWindow("正在识别语音", true) { Owner = this };
+            win.Show();
+            try
+            {
+                var segs = await AiTools.TranscribeAsync(wav, model, null, win.Token);
+                win.Close();
+                if (segs.Count == 0) { Status("没有识别到语音"); return; }
+                PushUndo(true);
+                var textTrack = _ctx.Timeline.Tracks.First(t => t.Type == TrackType.Text);
+                var baseOffset = clip.Start - clip.In / Math.Max(0.1, clip.Speed);
+                var created = 0;
+                foreach (var seg in segs)
+                {
+                    var s = baseOffset + seg.Start / Math.Max(0.1, clip.Speed);
+                    var e = baseOffset + seg.End / Math.Max(0.1, clip.Speed);
+                    if (e < clip.Start || s > clip.End) continue;
+                    s = Math.Max(clip.Start, s); e = Math.Min(clip.End, e);
+                    if (e - s < 0.15) continue;
+                    textTrack.Clips.Add(new Clip
+                    {
+                        Kind = ClipKind.Text, Start = s, Duration = e - s, Name = seg.Text,
+                        Text = new TextSpec { Content = seg.Text, FontSize = 54, Color = "#FFFFFF", Y = 380 }
+                    });
+                    created++;
+                }
+                textTrack.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
+                MarkDirty();
+                Status($"已生成 {created} 条字幕");
+            }
+            catch (Exception ex) { win.Close(); MessageBox.Show(this, "识别失败：" + ex.Message); }
+            finally { try { File.Delete(wav); } catch { } }
+        }
+
+        async Task<bool> DownloadModelFlow(string dest)
+        {
+            var win = new ProgressWindow("下载语音模型", true) { Owner = this };
+            win.Show();
+            try
+            {
+                await AiTools.DownloadModel(dest, p => win.SetProgress(p), win.Token);
+                win.Close();
+                return File.Exists(dest);
+            }
+            catch (Exception ex)
+            {
+                win.Close();
+                MessageBox.Show(this, "下载失败：" + ex.Message + "\n可手动下载 ggml-base.bin 放到 " + AiTools.ModelDir);
+                return false;
+            }
+        }
+
+        void AiDownloadModel()
+        {
+            var dest = AiTools.DefaultModelPath;
+            if (File.Exists(dest) && MessageBox.Show(this, "模型已存在，重新下载？", "Quiddre Video", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
+            _ = DownloadModelFlow(dest).ContinueWith(t =>
+            {
+                if (t.Result)
+                {
+                    Settings.Current.WhisperModel = dest;
+                    Settings.Save();
+                    Dispatcher.Invoke(() => Status("语音模型已就绪"));
+                }
+            });
+        }
+
+        void AiVoiceover()
+        {
+            var voices = AiTools.Voices();
+            if (voices.Count == 0) { MessageBox.Show(this, "系统里没有可用的语音，请在 Windows 设置里添加中文语音包。"); return; }
+            var dlg = new VoiceDialog(voices, AiTools.DefaultVoice()) { Owner = this };
+            if (dlg.ShowDialog() != true) return;
+            var wav = Path.Combine(_ctx.TmpDir, "tts_" + Guid.NewGuid().ToString("N") + ".wav");
+            try
+            {
+                AiTools.Synthesize(dlg.ResultText, wav, dlg.ResultVoice, dlg.ResultRate);
+            }
+            catch (Exception ex) { MessageBox.Show(this, "配音失败：" + ex.Message); return; }
+            if (!File.Exists(wav)) { MessageBox.Show(this, "配音未生成。"); return; }
+            var item = _ctx.Import(wav);
+            MediaList.ItemsSource = null;
+            MediaList.ItemsSource = _ctx.Materials;
+            RefreshMediaCount();
+            var at = _preview?.Playhead ?? 0;
+            AddClip(item, at);
+            Status("配音已生成并加入音频轨");
+        }
+
+        void AiRemoveSilence()
+        {
+            if (!RequireClip()) return;
+            var clip = _selected;
+            if (Math.Abs(clip.Speed - 1) > 0.01) { MessageBox.Show(this, "去停顿只支持原速片段。"); return; }
+            var mat = _ctx.FindMaterial(clip.MaterialId);
+            Status("正在分析静音…");
+            var silences = Ffmpeg.DetectSilence(mat.Path);
+            var rangeEnd = clip.In + clip.Duration;
+            var cuts = silences.Where(x => x.end > clip.In && x.start < rangeEnd).ToList();
+            if (cuts.Count == 0) { Status("没有检测到静音"); return; }
+            PushUndo(true);
+            var track = _ctx.Timeline.FindTrackOf(clip);
+            var keep = new List<(double s, double e)>();
+            double cursor = clip.In;
+            foreach (var c in cuts.OrderBy(x => x.start))
+            {
+                var s = Math.Max(clip.In, c.start);
+                var e = Math.Min(rangeEnd, c.end);
+                if (s > cursor) keep.Add((cursor, s));
+                cursor = Math.Max(cursor, e);
+            }
+            if (cursor < rangeEnd) keep.Add((cursor, rangeEnd));
+            track.Clips.Remove(clip);
+            double pos = clip.Start;
+            foreach (var k in keep)
+            {
+                if (k.e - k.s < 0.08) continue;
+                var nc = clip.Clone();
+                nc.Start = pos;
+                nc.In = k.s;
+                nc.Duration = k.e - k.s;
+                track.Clips.Add(nc);
+                pos += k.e - k.s;
+            }
+            track.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
+            _selected = null; Timeline.Selected = null;
+            MarkDirty();
+            Status($"已删除 {cuts.Count} 段停顿");
+        }
+
+        void AiSceneSplit()
+        {
+            if (!RequireClip()) return;
+            var clip = _selected;
+            if (Math.Abs(clip.Speed - 1) > 0.01) { MessageBox.Show(this, "镜头切分只支持原速片段。"); return; }
+            var mat = _ctx.FindMaterial(clip.MaterialId);
+            Status("正在检测镜头切换…");
+            var scenes = Ffmpeg.DetectScenes(mat.Path);
+            var points = scenes.Where(t => t > clip.In + 0.2 && t < clip.In + clip.Duration - 0.2).ToList();
+            if (points.Count == 0) { Status("没有检测到镜头切换"); return; }
+            PushUndo(true);
+            var track = _ctx.Timeline.FindTrackOf(clip);
+            var list = new List<Clip>();
+            double srcStart = clip.In;
+            double pos = clip.Start;
+            foreach (var p in points)
+            {
+                var nc = clip.Clone();
+                nc.Start = pos; nc.In = srcStart; nc.Duration = p - srcStart;
+                list.Add(nc);
+                pos += p - srcStart;
+                srcStart = p;
+            }
+            var last = clip.Clone();
+            last.Start = pos; last.In = srcStart; last.Duration = clip.In + clip.Duration - srcStart;
+            list.Add(last);
+            track.Clips.Remove(clip);
+            track.Clips.AddRange(list);
+            track.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
+            _selected = null; Timeline.Selected = null;
+            MarkDirty();
+            Status($"已切分为 {list.Count} 段");
+        }
+
+        // ---------- 导出 ----------
+        void OnExport(object sender, RoutedEventArgs e)
+        {
+            if (_ctx.Timeline.Length < 0.1) { MessageBox.Show(this, "时间线为空，先放点素材。"); return; }
+            var dlg = new ExportDialog(_ctx.Project.Name, _ctx.Timeline.Width, _ctx.Timeline.Height, _ctx.Timeline.Fps) { Owner = this };
+            if (dlg.ShowDialog() != true) return;
+            _ = RunExport(dlg.OutputPath, dlg.OutWidth, dlg.OutHeight, dlg.OutFps, dlg.Quality);
+        }
+
+        async Task RunExport(string path, int w, int h, double fps, int crf)
+        {
+            var win = new ProgressWindow("正在导出", true) { Owner = this };
+            win.Show();
+            try
+            {
+                _preview?.Pause();
+                var doc = _ctx.Timeline;
+                var oldFps = doc.Fps;
+                doc.Fps = fps;
+                var plan = GraphBuilder.Build(_ctx, 0, doc.Length, w, h, false, path, _ctx.CacheDir);
+                doc.Fps = oldFps;
+                plan.Args.InsertRange(0, new[] { "-hide_banner" });
+                plan.Args.InsertRange(0, new[] { "-y" });
+                var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, doc.Length, null,
+                    p => win.SetProgress(p), win.Token);
+                win.Close();
+                if (rc == 0 && File.Exists(path))
+                {
+                    Status("导出完成：" + path);
+                    if (MessageBox.Show(this, "导出完成，打开所在文件夹？", "Quiddre Video", MessageBoxButton.YesNo) == MessageBoxResult.Yes)
+                        System.Diagnostics.Process.Start("explorer.exe", "/select," + path);
+                }
+                else Status("导出失败，检查设置里的 FFmpeg 路径");
+            }
+            catch (Exception ex)
+            {
+                win.Close();
+                MessageBox.Show(this, "导出失败：" + ex.Message);
+            }
+        }
+
+        // ---------- 设置 ----------
+        void OnSettings(object sender, RoutedEventArgs e)
+        {
+            var dlg = new SettingsDialog() { Owner = this };
+            if (dlg.ShowDialog() != true) return;
+            Settings.Save();
+            Ffmpeg.Init(Settings.Current);
+            FfmpegLabel.Text = Ffmpeg.Exe;
+            _preview.Volume = VolumeSlider.Value;
+            Status("设置已保存");
+        }
+    }
+}
