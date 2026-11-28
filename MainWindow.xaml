@@ -5,6 +5,7 @@
         Title="Quiddre Video" Height="820" Width="1380"
         MinHeight="700" MinWidth="1080"
         WindowStartupLocation="CenterScreen"
+        KeyDown="OnKeyDown"
         Background="{StaticResource Bg}"
         FontFamily="Microsoft YaHei">
 
