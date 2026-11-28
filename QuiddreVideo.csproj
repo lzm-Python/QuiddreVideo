@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <Nullable>disable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>QuiddreVideo</AssemblyName>
+    <RootNamespace>Quiddre</RootNamespace>
+    <ApplicationIcon Condition="Exists('assets\quiddre.ico')">assets\quiddre.ico</ApplicationIcon>
+    <Version>1.0.0</Version>
+    <Authors>Quiddre</Authors>
+    <Product>Quiddre Video</Product>
+    <Copyright>MIT License</Copyright>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Whisper.net" Version="1.7.0" />
+    <PackageReference Include="Whisper.net.Runtime" Version="1.7.0" />
+    <PackageReference Include="System.Speech" Version="8.0.0" />
+  </ItemGroup>
+
+  <!-- 图标与演示素材是可选的本地资源，缺失时用默认图标照常编译 -->
+  <ItemGroup>
+    <Resource Include="assets\quiddre.ico" Condition="Exists('assets\quiddre.ico')" />
+    <Resource Include="assets\quiddre-q.png" Condition="Exists('assets\quiddre-q.png')" />
+    <None Include="assets\demo.mp4" Condition="Exists('assets\demo.mp4')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="tools\ffmpeg.exe" Condition="Exists('tools\ffmpeg.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="tools\ffprobe.exe" Condition="Exists('tools\ffprobe.exe')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,10 @@
+bin/
+obj/
+publish/
+*.user
+*.suo
+.vs/
+*.log
+assets/screen*.png
+assets/ui.png
+tools/*.exe
