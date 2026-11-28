@@ -115,7 +115,7 @@ namespace Quiddre
                     var sil = Ffmpeg.DetectSilence(demo);
                     W($"静音检测: 段数={sil.Count}");
                     var scenes = Ffmpeg.DetectScenes(demo);
-                    W($"镜头检测: 切点={scenes.Count} ({string.Join(",", scenes.Take(6).Select(x => x.ToString("0.00")))}"));
+                    W($"镜头检测: 切点={scenes.Count} ({string.Join(",", scenes.Take(6).Select(x => x.ToString("0.00")))}) ");
                     var wav = Path.Combine(ctx.TmpDir, "tts.wav");
                     AiTools.Synthesize("你好，这是 Quiddre Video 的语音合成测试。", wav, AiTools.DefaultVoice(), 0);
                     W($"语音合成: {(File.Exists(wav) ? (new FileInfo(wav).Length / 1024) + "KB" : "失败")}");
