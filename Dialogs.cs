@@ -238,11 +238,11 @@ namespace Quiddre
 
     public class SettingsDialog : Window
     {
-        TextBox _ff, _fp, _font, _model, _cache;
+        TextBox _ff, _font, _model, _cache;
 
         public SettingsDialog()
         {
-            Title = "设置"; Width = 620; Height = 560; Background = Ui.Bg;
+            Title = "设置"; Width = 620; Height = 540; Background = Ui.Bg;
             WindowStartupLocation = WindowStartupLocation.CenterOwner; FontFamily = new FontFamily("Microsoft YaHei");
             var root = Ui.Root(this, out var body, out var buttons);
 
@@ -250,8 +250,6 @@ namespace Quiddre
             _ff = Ui.Box(Settings.Current.FfmpegPath ?? "");
             _ff.ToolTip = "留空则使用程序目录 tools\\ffmpeg.exe";
             Ui.Field(body, "FFmpeg 路径", _ff);
-            _fp = Ui.Box(Settings.Current.FfprobePath ?? "");
-            Ui.Field(body, "FFprobe 路径", _fp);
             _font = Ui.Box(Settings.Current.FontPath ?? "");
             Ui.Field(body, "文字渲染字体（TTF）", _font);
             _model = Ui.Box(Settings.Current.WhisperModel ?? "");
@@ -272,7 +270,6 @@ namespace Quiddre
         void Apply()
         {
             Settings.Current.FfmpegPath = _ff.Text.Trim();
-            Settings.Current.FfprobePath = _fp.Text.Trim();
             Settings.Current.FontPath = _font.Text.Trim();
             Settings.Current.WhisperModel = _model.Text.Trim();
             if (int.TryParse(_cache.Text, out var d)) Settings.Current.CacheDays = Math.Max(1, d);
