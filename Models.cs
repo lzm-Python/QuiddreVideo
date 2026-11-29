@@ -155,7 +155,6 @@ namespace Quiddre
     public class AppSettings
     {
         public string FfmpegPath { get; set; }
-        public string FfprobePath { get; set; }
         public string FontPath { get; set; }
         public string WhisperModel { get; set; }
         public string LastProject { get; set; }

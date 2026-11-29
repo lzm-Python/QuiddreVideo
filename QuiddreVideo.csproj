@@ -16,6 +16,13 @@
     <Platforms>x64</Platforms>
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifiers>win-x64</RuntimeIdentifiers>
+    <!-- 瘦身：只要中文和英文的运行时资源，其它语言的卫星程序集不打包 -->
+    <SatelliteResourceLanguages>zh-Hans;zh-Hant;en</SatelliteResourceLanguages>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(Configuration)'=='Release'">
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <ItemGroup>
@@ -27,7 +34,6 @@
   <!-- 图标与演示素材是可选的本地资源，缺失时用默认图标照常编译 -->
   <ItemGroup>
     <Resource Include="assets\quiddre.ico" Condition="Exists('assets\quiddre.ico')" />
-    <Resource Include="assets\quiddre-q.png" Condition="Exists('assets\quiddre-q.png')" />
     <None Include="assets\demo.mp4" Condition="Exists('assets\demo.mp4')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -35,9 +41,6 @@
 
   <ItemGroup>
     <None Include="tools\ffmpeg.exe" Condition="Exists('tools\ffmpeg.exe')">
-      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
-    </None>
-    <None Include="tools\ffprobe.exe" Condition="Exists('tools\ffprobe.exe')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
   </ItemGroup>

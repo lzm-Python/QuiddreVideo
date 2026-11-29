@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Text;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,14 +13,12 @@ namespace Quiddre
     public static class Ffmpeg
     {
         public static string Exe = "ffmpeg.exe";
-        public static string Probe = "ffprobe.exe";
         static readonly Regex TimeRe = new Regex(@"time=(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.Compiled);
 
         public static void Init(AppSettings st)
         {
             var baseDir = AppDomain.CurrentDomain.BaseDirectory;
             Exe = Resolve(st?.FfmpegPath, "ffmpeg.exe", baseDir);
-            Probe = Resolve(st?.FfprobePath, "ffprobe.exe", baseDir);
         }
 
         static string Resolve(string configured, string fileName, string baseDir)
@@ -47,42 +44,38 @@ namespace Quiddre
             catch { return false; }
         }
 
+        /// <summary>
+        /// 只用 ffmpeg 自己探测素材：解析 `ffmpeg -i` 的输出，不再依赖 ffprobe（少一个 70MB 的二进制）。
+        /// </summary>
         public static MediaItem ProbeMedia(string path, string thumbPath)
         {
-            var args = new[] { "-v", "error", "-show_streams", "-show_format", "-of", "json", path };
-            var outp = RunCapture(Probe, args, 20000);
             var item = new MediaItem { Path = path, Name = Path.GetFileName(path) };
             try
             {
-                using var doc = JsonDocument.Parse(outp);
-                var root = doc.RootElement;
-                if (root.TryGetProperty("format", out var fmt))
+                var log = RunCapture(Exe, new[] { "-hide_banner", "-i", path }, 20000);
+                var dur = Regex.Match(log, @"Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)");
+                if (dur.Success)
                 {
-                    if (fmt.TryGetProperty("duration", out var d) && double.TryParse(d.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var dur))
-                        item.Duration = dur;
+                    item.Duration = int.Parse(dur.Groups[1].Value) * 3600
+                                    + int.Parse(dur.Groups[2].Value) * 60
+                                    + double.Parse(dur.Groups[3].Value, CultureInfo.InvariantCulture);
                 }
-                if (root.TryGetProperty("streams", out var streams))
+                foreach (var line in log.Split('\n'))
                 {
-                    foreach (var s in streams.EnumerateArray())
+                    if (!line.Contains("Stream #")) continue;
+                    if (line.Contains(" Video:") && !item.HasVideo)
                     {
-                        var type = s.GetProperty("codec_type").GetString();
-                        if (type == "video" && !item.HasVideo)
+                        item.HasVideo = true;
+                        var dim = Regex.Match(line, @"\b(\d{2,5})x(\d{2,5})\b");
+                        if (dim.Success)
                         {
-                            item.HasVideo = true;
-                            if (s.TryGetProperty("width", out var w)) item.Width = w.GetInt32();
-                            if (s.TryGetProperty("height", out var h)) item.Height = h.GetInt32();
-                            if (s.TryGetProperty("avg_frame_rate", out var fr))
-                            {
-                                var parts = fr.GetString().Split('/');
-                                if (parts.Length == 2 && double.TryParse(parts[1], out var den) && den > 0)
-                                    item.Fps = double.Parse(parts[0], CultureInfo.InvariantCulture) / den;
-                            }
+                            item.Width = int.Parse(dim.Groups[1].Value);
+                            item.Height = int.Parse(dim.Groups[2].Value);
                         }
-                        else if (type == "audio")
-                        {
-                            item.HasAudio = true;
-                        }
+                        var fps = Regex.Match(line, @"([\d.]+)\s*fps");
+                        if (fps.Success) item.Fps = double.Parse(fps.Groups[1].Value, CultureInfo.InvariantCulture);
                     }
+                    else if (line.Contains(" Audio:")) item.HasAudio = true;
                 }
             }
             catch { }
