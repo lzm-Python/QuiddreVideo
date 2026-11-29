@@ -21,9 +21,12 @@
         <Border Grid.Row="0" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,0,1">
             <DockPanel Margin="12,0" LastChildFill="False">
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Left" VerticalAlignment="Center">
-                    <Border Width="30" Height="30" CornerRadius="6" ClipToBounds="True" Background="#101012">
-                        <TextBlock Text="Q" Foreground="{StaticResource Accent}" FontSize="20" FontWeight="Bold"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <Border Width="32" Height="32" CornerRadius="7" ClipToBounds="True" Background="#101012">
+                        <Canvas Width="32" Height="32">
+                            <Ellipse Canvas.Left="6" Canvas.Top="5" Width="19" Height="19"
+                                     Stroke="{StaticResource Accent}" StrokeThickness="3"/>
+                            <Polygon Points="19.5,20.5 27,27 24.2,29.2 17,22.2" Fill="{StaticResource Accent}"/>
+                        </Canvas>
                     </Border>
                     <TextBlock Text="Quiddre Video" Foreground="{StaticResource Fg}" FontSize="16" FontWeight="SemiBold"
                                VerticalAlignment="Center" Margin="10,0,20,0"/>

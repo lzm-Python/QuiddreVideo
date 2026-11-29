@@ -36,7 +36,6 @@ namespace Quiddre
             {
                 W("== Quiddre Video 自检 " + DateTime.Now.ToString("s") + " ==");
                 W("ffmpeg: " + Ffmpeg.Exe + " 存在=" + File.Exists(Ffmpeg.Exe));
-                W("ffprobe: " + Ffmpeg.Probe + " 存在=" + File.Exists(Ffmpeg.Probe));
                 ok &= File.Exists(Ffmpeg.Exe);
 
                 var demo = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "assets", "demo.mp4");
