@@ -27,6 +27,7 @@ Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 G
 **画面**
 - 位置 X/Y、缩放、旋转、不透明度
 - 亮度 / 对比度 / 饱和度 / 色温
+- 固定区域去水印（`delogo`，按 0–1 相对画面比例框选）
 - 淡入淡出、叠化转场（4.1 版 FFmpeg 没有 xfade，用叠层 alpha 渐入实现）
 
 **文字**
@@ -59,7 +60,10 @@ QuiddreVideo/
 ├─ TimelineView.cs               自绘多轨时间线
 ├─ AiTools.cs                    Whisper 转写、SAPI 配音、模型下载
 ├─ Dialogs.cs                    导出/设置/配音/进度窗
+├─ ApiServer.cs                  本地 HTTP 接口（给其它程序调用）
 ├─ SelfTest.cs                   无界面全链路自检
+├─ pages/agnes.html              接口自带的操作页
+├─ docs/agnes-api.md             对接文档：工程格式与接口说明
 ├─ assets/                       图标、演示素材
 └─ tools/                        ffmpeg.exe
 ```
@@ -106,6 +110,30 @@ dotnet publish -c Release -r win-x64 --self-contained false -o publish-lite
 两者功能完全一致，差别只是运行时由谁提供。压缩成 zip 后分别是 ~100MB 和 ~26MB。
 
 FFmpeg 放在 `tools/` 下即可，也可以在"设置"里指定外部路径。要求 ffmpeg 带 `libx264`、`drawtext`、`loudnorm/atempo` 等常用滤镜；本项目自带的是 4.1.0 静态版（约 61MB，是全包最大的一块）。不依赖 ffprobe：媒体探测直接解析 `ffmpeg -hide_banner -i <file>` 的文本输出。
+
+## 对外接口
+
+给别的程序（比如 Agnes 工作台）调用的一套本地服务，让外部程序可以"建工程 → 后台出片"，不必打开界面。
+
+```powershell
+QuiddreVideo.exe --serve              # 启动，默认 127.0.0.1:18923
+QuiddreVideo.exe --serve --token abc  # 带口令，请求需带 X-Quiddre-Token
+QuiddreVideo.exe --stop               # 停止
+```
+
+启动后在浏览器打开 `http://127.0.0.1:18923/` 就是一个操作页：填素材目录、勾选文件、设规格、一键建工程或导出。
+
+| 接口 | 作用 |
+| --- | --- |
+| `GET /health` | 探活，返回版本与 ffmpeg 状态 |
+| `POST /scan` | 列目录里的视频/图片/音频 |
+| `POST /project` | 用素材清单直接生成 `.qvid` 工程，可自动首尾相接 |
+| `POST /open` | 用界面打开指定工程 |
+| `POST /render` | 导出成片，同步等待或异步返回 jobId |
+| `GET /jobs/{id}` | 查导出进度 |
+| `POST /shutdown` | 停止服务 |
+
+端口只绑本机回环，`--serve` 重复启动会自动复用已有实例，不会起出第二个进程。完整字段说明与 `.qvid` 格式见 [docs/agnes-api.md](docs/agnes-api.md)。
 
 ## 自检
 
