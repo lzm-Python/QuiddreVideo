@@ -1,277 +1,372 @@
-# Agnes × Quiddre 对接规格
+# Quiddre Video 与 Agnes 对接说明
 
-状态：由 Agnes 侧起草，待 Quiddre 侧确认字段与实现。
-版本：草案 v1，2026-12-04。
+适用版本：Quiddre Video v1.1.0 及以上
+本文是两边唯一的接口依据。字段、端口、行为有冲突时，以本文为准；本文没写的，不要自行假设。
 
-本文件是对接的唯一依据。两边按这份写，不靠猜源码。
+## 一、谁负责什么
 
----
+- Agnes：生成图片、视频，负责界面和用户交互，**不内置 ffmpeg**。
+- Quiddre：唯一持有 ffmpeg 的一方，负责解码、合成、导出、去水印。
+- 两边并行，不做代码合并。衔接只有两条通道：`.qvid` 工程文件，以及本机 HTTP 接口。
 
-## 一、定位
+## 二、两条接法，先用哪条
 
-- Agnes 工作台：负责生成（图片、视频、剧本），不打包 ffmpeg，不做剪辑。
-- Quiddre Video：唯一持有 ffmpeg 与剪辑内核的一方，负责时间线、渲染、导出、去水印。
-- 两边是独立进程，不合并 UI，不做代码层耦合。
+**接法一：工程文件 + `--open`（保底，不依赖服务）**
 
-对接分两级，按顺序推进：
-
-1. **最小通路（先做）**：Agnes 写 `.qvid` 工程目录 → 启动 `QuiddreVideo.exe --open <目录>`。
-2. **HTTP 通路（后做）**：`--serve` 后台监听 `127.0.0.1:18923`，Agnes 直接提交任务并拿结果。
-
-只要第 1 级通了，用户就能用；第 2 级是体验优化，不是前置条件。
-
----
-
-## 二、最小通路
-
-### 2.1 调用方式
+Agnes 按本文第三节写一个 `.qvid` 目录，然后执行：
 
 ```
-QuiddreVideo.exe --open "<工程目录绝对路径>"
+QuiddreVideo.exe --open "D:\某个工程.qvid"
 ```
 
-Quiddre 侧现有逻辑（`App.xaml.cs`）：`args[1] == "--open"` 且目录存在时，把该目录写入 `LastProject`，随后主窗口加载它。
+界面打开，用户自己继续剪。这条路只要 exe 在就能用，不需要 18923 端口。
 
-Agnes 侧要求：**该行为不得更改**。允许增加其他参数，但 `--open` 的语义和参数顺序保持原样。
+**接法二：HTTP 接口（推荐，能后台出片）**
 
-### 2.2 工程目录结构
+Agnes 拉起 `QuiddreVideo.exe --serve`，然后走第四节的接口。整条链路不需要用户看见剪辑窗口。
+
+建议顺序：先通接法一，再接接法二。接法一当天能通。
+
+## 三、`.qvid` 工程格式
+
+一个工程就是一个文件夹，后缀 `.qvid`，里面三层：
 
 ```
-<名字>.qvid/
+我的项目.qvid/
 ├─ project.json
 ├─ timelines/timeline-01.json
-├─ materials/materials.json
-└─ cache/
-   ├─ preview/
-   ├─ thumb/
-   └─ tmp/txt/
+└─ materials/materials.json
 ```
 
-`cache/` 三子目录允许为空，Quiddre 打开时会自行 `EnsureDirs()`。Agnes 只需保证三个 JSON 存在且合法。
+三个文件都用 UTF-8、`System.Text.Json` 默认风格、缩进无所谓。
 
-### 2.3 编码与格式
-
-- 全部 UTF-8 无 BOM。
-- JSON 缩进与否不限。
-- 枚举一律写字符串，因为 Quiddre 使用 `JsonStringEnumConverter`。写数字会导致反序列化失败。
-
----
-
-## 三、字段表
+**未知字段一律忽略，不得报错。** Quiddre 侧用默认反序列化，多出来的字段会被丢掉；Agnes 侧写工程时也不要把多余字段当成错误。
 
 ### 3.1 project.json
 
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| Name | string | 是 | 工程名，Agnes 用「提示词前 20 字」 |
-| Width | int | 是 | 画布宽，与 timeline 一致 |
-| Height | int | 是 | 画布高 |
-| Fps | double | 是 | 帧率，默认 30 |
-| Background | string | 否 | 十六进制色，默认 `#000000` |
-| Created | string | 否 | ISO 时间，可空 |
-| Updated | string | 否 | ISO 时间，可空 |
-
-### 3.2 materials/materials.json
-
-顶层是数组，元素为 MediaItem：
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| Id | string | 是 | 32 位无连字符 GUID，clip 靠它关联 |
-| Path | string | 是 | 素材绝对路径，可含中文 |
-| Name | string | 否 | 显示名 |
-| Duration | double | 是 | 秒。图片给 5，视频给真实时长 |
-| Width | int | 否 | 像素 |
-| Height | int | 否 | 像素 |
-| Fps | double | 否 | 视频帧率 |
-| HasVideo | bool | 是 | 图片为 false，视频为 true |
-| HasAudio | bool | 否 | 无音轨写 false |
-| Thumb | string | 否 | 缩略图路径，可空；空则界面不显示小图，不影响功能 |
-
-**不要写 `Kind`。** 它是只读计算属性，由 `Path` 扩展名与 `HasVideo` 推导；写进去会被忽略，但会误导后续维护者。
-
-### 3.3 timelines/timeline-01.json
-
-TimelineDoc：
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| Id | string | 是 | GUID |
-| Name | string | 否 | 默认「时间线 01」 |
-| Width / Height | int | 是 | 与 project.json 一致 |
-| Fps | double | 是 | 与 project.json 一致 |
-| Background | string | 否 | 默认 `#000000` |
-| Tracks | array | 是 | 至少一条视频轨 |
-
-Track：
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| Id | string | 是 | GUID |
-| Type | string | 是 | `Video` / `Audio` / `Text`，只这三个值 |
-| Name | string | 否 | 如「主轨」 |
-| Muted | bool | 否 | 默认 false |
-| Hidden | bool | 否 | 默认 false |
-| Clips | array | 是 | 可为空数组 |
-
-Clip：
-
-| 字段 | 类型 | 必填 | 说明 |
-| --- | --- | --- | --- |
-| Id | string | 是 | GUID |
-| MaterialId | string | 是 | 指向 materials 里的 Id；文字片段可空 |
-| Kind | string | 是 | `Video` / `Image` / `Audio` / `Text` |
-| Name | string | 否 | 显示名 |
-| Start | double | 是 | 在时间线上的起点，秒 |
-| In | double | 否 | 素材内起点，秒，默认 0 |
-| Duration | double | 是 | 片段时长，秒 |
-| Speed | double | 否 | 默认 1 |
-| Volume | double | 否 | 默认 1 |
-| Muted | bool | 否 | 默认 false |
-| Opacity | double | 否 | 默认 1 |
-| X / Y | double | 否 | 平移，像素，默认 0 |
-| Scale | double | 否 | 默认 1 |
-| Rotation | double | 否 | 角度，默认 0 |
-| FadeIn / FadeOut | double | 否 | 秒，默认 0 |
-| Transition | object | 否 | `{Type,Duration}`，Type 为 `None`/`Dissolve` |
-| Color | object | 否 | `{Brightness,Contrast,Saturation,Temperature}`，默认 0/1/1/0 |
-| Text | object | 否 | 仅文字片段需要，`{Content,FontSize,Color,X,Y,Shadow}` |
-| Delogo | object | 否 | 去水印，见第四节 |
-
-**不要写 `End`。** 它是 `[JsonIgnore]` 计算属性。
-
----
-
-## 四、Delogo（去水印）
-
-Clip 增加一个可选对象：
-
 ```json
-"Delogo": { "Enabled": true, "X": 120, "Y": 40, "W": 200, "H": 80 }
+{
+  "Name": "项目名",
+  "Width": 1920,
+  "Height": 1080,
+  "Fps": 30,
+  "Background": "#000000",
+  "Created": "2026-12-04T22:30:00",
+  "Updated": "2026-12-04T22:30:00"
+}
 ```
 
-| 字段 | 类型 | 说明 |
-| --- | --- | --- |
-| Enabled | bool | 关掉时其余值保留但不生效 |
-| X / Y | int | 左上角，像素，相对画面左上 |
-| W / H | int | 宽高，像素 |
+`Width/Height/Fps` 决定成片规格。`Created/Updated` 是字符串，随便写，不影响渲染。
 
-约束：
-
-- 坐标以**画布分辨率**为准，不是素材原始分辨率。素材缩放后再换算。
-- W、H 小于 4 视为无效，忽略该 Delogo。
-- 只支持静止矩形。画面里移动的水印不在支持范围，Agnes 侧不提供「自动跟踪」入口。
-- 实现走 ffmpeg `delogo` 滤镜，`x`/`y`/`w`/`h` 直接映射。ffmpeg 4.1 已内置，不需要升级。
-
-**版本要求：`Delogo` 从 Quiddre `v1.1.0` 起生效。** `v1.0.0` 不认这个字段，Agnes 在检测到低版本时不显示去水印入口。
-
----
-
-## 五、容忍度（必须写进实现）
-
-1. **未知字段一律忽略，不得抛异常。** 两端都要保证。C# 侧 `JsonSerializerOptions` 不要开 `UnmappedMemberHandling.Disallow`。
-2. 缺省字段用默认值补齐，不得因为缺 `Thumb`、`Background` 就拒绝打开。
-3. `Tracks` 为空时按 `TimelineDoc.CreateDefault()` 补四条轨，而不是崩溃。
-4. `Duration <= 0` 的素材按 5 秒处理。
-
-这条是硬约束。Agnes 会先写 `Delogo`、以后还会写新字段；任何一个新字段导致工程打不开，都是不可接受的回归。
-
----
-
-## 六、exe 定位优先级
-
-Agnes 找 `QuiddreVideo.exe` 按下列顺序，命中即停：
-
-1. Agnes 设置里用户手动指定的路径。
-2. 注册表 `HKCU\Software\Quiddre\Video` 的 `InstallPath`（Quiddre 安装版写入）。
-3. 固定目录 `%LOCALAPPDATA%\Quiddre Video\QuiddreVideo.exe`。
-4. 兼容老路径 `D:\Quiddre Video\QuiddreVideo.exe`。
-5. 全找不到：Agnes 显示「未安装剪辑组件」，给下载链接 `https://github.com/lzm-Python/QuiddreVideo/releases/latest`，不报错。
-
-Quiddre 侧需要做的：安装版写入上述注册表键；绿色版至少保证落在第 3 或第 4 条路径之一。
-
----
-
-## 七、HTTP 通路（后置）
-
-端口 `127.0.0.1:18923`，仅本机。启动参数 `--serve` 进入无界面模式。
-
-### 7.1 接口
-
-`GET /health`
+### 3.2 timelines/timeline-01.json
 
 ```json
-{ "ok": true, "version": "1.1.0", "ffmpeg": true }
+{
+  "Id": "任意唯一串",
+  "Name": "时间线 01",
+  "Width": 1920,
+  "Height": 1080,
+  "Fps": 30,
+  "Background": "#000000",
+  "Tracks": [ ... ]
+}
 ```
 
-`POST /project`
+`Tracks` 是轨道数组。最少给一条 Video 轨，否则没有画面。
 
-请求：
+轨道对象：
 
 ```json
-{ "name": "猫咪做饭", "width": 1080, "height": 1920, "fps": 30,
-  "files": [ { "path": "C:\\...\\a.mp4", "duration": 5.0, "kind": "Video" } ] }
+{
+  "Id": "任意唯一串",
+  "Type": "Video",
+  "Name": "主轨",
+  "Muted": false,
+  "Hidden": false,
+  "Clips": [ ... ]
+}
 ```
 
-响应：
+`Type` 取值只有三个字符串：`Video`、`Audio`、`Text`。枚举按字符串写，不要写数字。
+
+片段对象（四个关键字段：`Kind`、`Start`、`Duration`、`MaterialId`）：
 
 ```json
-{ "projectPath": "C:\\...\\猫咪做饭.qvid" }
+{
+  "Id": "任意唯一串",
+  "MaterialId": "对应 materials.json 里的 Id",
+  "Kind": "Video",
+  "Name": "镜头A",
+  "Start": 0,
+  "In": 0,
+  "Duration": 6,
+  "Speed": 1,
+  "Volume": 1,
+  "Muted": false,
+  "Opacity": 1,
+  "X": 0,
+  "Y": 0,
+  "Scale": 1,
+  "Rotation": 0,
+  "FadeIn": 0,
+  "FadeOut": 0,
+  "Transition": { "Type": "None", "Duration": 0.5 },
+  "Color": { "Brightness": 0, "Contrast": 1, "Saturation": 1, "Temperature": 0 },
+  "Text": null,
+  "Delogo": null
+}
 ```
 
-`POST /render`
+字段含义，容易踩坑的几个单独标出来：
 
-请求：
+- `Kind`：`Video`、`Image`、`Audio`、`Text`。文字片段必须是 `Text`，并且 `MaterialId` 留空。
+- `Start`：这条片段在时间线上的起点，单位秒，从 0 开始。
+- `In`：从素材内部第几秒开始取。剪头就是把它设成 3。
+- `Duration`：这条片段在时间线上占多长，秒。
+- `Speed`：倍速，1 为原速，0.25 到 4。改它不会自动改 `Duration`，两个都要自己算对。
+- `X`、`Y`：画面偏移，**单位是 1080p 基准像素**，不是当前分辨率像素，也不是比例。内部会按成片高度除以 1080 再换算。
+- `Scale`：缩放，1 为原始大小。
+- `Rotation`：旋转角度，单位度。
+- `Color`：`Brightness` 0 为不变，`Contrast/Saturation` 1 为不变，`Temperature` 0 为不变，范围约 -1 到 1。
+- `Transition.Type`：只有 `None` 和 `Dissolve` 两种。
+- `Text`：只有文字片段才填，见 3.4。
+- `Delogo`：去水印，见 3.5，不需要就写 `null` 或整个字段不写。
+
+### 3.3 materials/materials.json
+
+数组，每个元素是一条素材：
 
 ```json
-{ "projectPath": "C:\\...\\猫咪做饭.qvid", "width": 1080, "height": 1920, "fps": 30, "crf": 20 }
+[
+  {
+    "Id": "素材唯一串",
+    "Path": "D:\\素材\\a.mp4",
+    "Name": "a.mp4",
+    "Duration": 12.5,
+    "Width": 1920,
+    "Height": 1080,
+    "Fps": 30,
+    "HasVideo": true,
+    "HasAudio": true,
+    "Thumb": null
+  }
+]
 ```
 
-响应：
+- `Path`：**绝对路径**，反斜杠要转义成 `\\`。两端必须同机同盘，不支持网络路径。
+- `Duration`：素材总时长，秒。片段 `In + Duration` 不能超过它。
+- `Width/Height`：素材原始尺寸，画面适配要用。
+- `HasVideo/HasAudio`：决定这条素材能不能出画面、有没有声音。图片写 `HasVideo: true`、`HasAudio: false`。
+- `Thumb`：可以写 `null`，界面会自己补。
+
+`Id` 只要在同一工程里唯一即可，建议用 32 位十六进制串。
+
+### 3.4 文字片段
 
 ```json
-{ "jobId": "a1b2c3" }
+"Text": {
+  "Content": "标题文字",
+  "FontSize": 56,
+  "Color": "#FFFFFF",
+  "X": 0,
+  "Y": 380,
+  "Shadow": true
+}
 ```
 
-`GET /jobs/{jobId}`
+`FontSize` 按 1080p 基准，`X/Y` 同样是 1080p 基准像素，`Y` 正数往下。中文用系统黑体渲染，不要传字体文件路径。
+
+### 3.5 去水印 Delogo
 
 ```json
-{ "state": "running", "progress": 37, "output": null, "error": null }
+"Delogo": { "Enabled": true, "X": 0.72, "Y": 0.04, "W": 0.24, "H": 0.12 }
 ```
 
-`state` 取 `running` / `done` / `failed`。`progress` 取 0–100 整数，来源必须是 ffmpeg 的 `-progress` 输出，不得自行估算。
+**注意：这里的 X/Y/W/H 是 0 到 1 的相对比例，不是像素，和上面的 `Clip.X` 完全不同。**
 
-### 7.2 错误格式
+- `X`、`Y`：水印区域左上角，占画面宽高的比例。
+- `W`、`H`：区域宽高，占画面宽高的比例。
+- 换算方式：在预览图上量出的像素坐标除以预览图宽高即可。
+- 只能做固定区域，水印在画面里移动的做不了。
+- 越界会被自动夹到画面内，不会报错。
 
-所有非 2xx 统一：
+### 3.6 最小可用工程
+
+只有一条主轨、一个视频片段、4 秒，复制改路径就能跑：
+
+`project.json`
 
 ```json
-{ "error": { "code": "PROJECT_NOT_FOUND", "message": "工程目录不存在" } }
+{ "Name": "最小工程", "Width": 1280, "Height": 720, "Fps": 30, "Background": "#000000", "Created": "2026-12-04T22:30:00", "Updated": "2026-12-04T22:30:00" }
 ```
 
-不得只回状态码。
+`timelines/timeline-01.json`
 
-### 7.3 端口单实例规则
+```json
+{
+  "Id": "tl1", "Name": "时间线 01", "Width": 1280, "Height": 720, "Fps": 30, "Background": "#000000",
+  "Tracks": [
+    { "Id": "t1", "Type": "Video", "Name": "主轨", "Muted": false, "Hidden": false,
+      "Clips": [
+        { "Id": "c1", "MaterialId": "m1", "Kind": "Video", "Name": "a", "Start": 0, "In": 0, "Duration": 4,
+          "Speed": 1, "Volume": 1, "Muted": false, "Opacity": 1, "X": 0, "Y": 0, "Scale": 1, "Rotation": 0,
+          "FadeIn": 0, "FadeOut": 0,
+          "Transition": { "Type": "None", "Duration": 0.5 },
+          "Color": { "Brightness": 0, "Contrast": 1, "Saturation": 1, "Temperature": 0 },
+          "Text": null, "Delogo": null }
+      ] }
+  ]
+}
+```
 
-1. `--serve` 启动时先探 `GET /health`。已有实例在跑，则本进程不监听，直接退出码 0，并把已有实例的窗口叫出来。
-2. 用户双击打开界面（非 `--serve`）时，同样先探。已被占用则不重复绑定，正常显示界面，渲染走本进程自己的 filter graph，不受影响。
-3. 后台进程的生命周期归**启动它的一方**。Agnes 拉起的，Agnes 退出时关闭；用户手动启动的，用户关。
-4. 后台进程空闲 30 分钟自动退出，避免长期驻留。
+`materials/materials.json`
 
-### 7.4 鉴权
+```json
+[ { "Id": "m1", "Path": "D:\\素材\\a.mp4", "Name": "a.mp4", "Duration": 12.5, "Width": 1920, "Height": 1080, "Fps": 30, "HasVideo": true, "HasAudio": true, "Thumb": null } ]
+```
 
-可选头部 `X-Agnes-Token`。默认不校验；开启后在首次配对时生成随机串，存在 `%APPDATA%\Quiddre Video\agnes.token`，Agnes 读取同文件。
+## 四、HTTP 接口
 
----
+### 4.1 启动与端口
 
-## 八、分工与顺序
+```
+QuiddreVideo.exe --serve [--port 18923] [--token 口令]
+```
 
-| 步骤 | 负责 | 产出 |
-| --- | --- | --- |
-| 1 | Quiddre | 出 `v1.1.0`：Delogo 渲染 + 注册表写入 + 未知字段忽略 |
-| 2 | Agnes | 「去剪辑」按钮 + `.qvid` 生成器 + exe 定位探测 |
-| 3 | 双方 | 用最小通路联调，确认工程能打开、能导出 |
-| 4 | Quiddre | `/health` `/project` `/render` `/jobs` 上线 |
-| 5 | Agnes | 切到 HTTP 通路，保留 `--open` 兜底 |
+- 只监听 `127.0.0.1`，同一个局域网的其他机器访问不到。
+- 默认端口 **18923**。端口被占且不是 Quiddre 自己，启动失败，退出码 2。
+- `--token` 可选。设了之后所有请求必须带 `X-Quiddre-Token: 口令` 或 `?token=口令`，否则返回 401。
+- 停止：`QuiddreVideo.exe --stop`，或调 `POST /shutdown`。
 
-第 1 步不做完，Agnes 5.0 不显示去水印入口。
+**单实例规则（重要）**：`--serve` 启动时会先探 `/health`。如果端口上已经是 Quiddre，就直接退出，退出码 0，不重复起第二个进程。所以 Agnes 放心地每次启动前都拉一次 `--serve`，不会起出一堆。
+
+**谁开谁关**：Agnes 拉起的，Agnes 退出时调一次 `/shutdown`。用户自己双击打开的界面程序不占这个端口，两者互不影响。
+
+### 4.2 找到 exe
+
+优先级从高到低，命中即用：
+
+1. Agnes 设置里用户手动指定的路径
+2. 注册表 `HKCU\Software\Quiddre Video` 的 `ExePath`（Quiddre 每次启动都会写）
+3. `%LOCALAPPDATA%\Programs\Quiddre Video\QuiddreVideo.exe`
+4. `C:\Program Files\Quiddre Video\QuiddreVideo.exe`
+5. `D:\Quiddre Video\QuiddreVideo.exe`
+
+全都找不到，让用户手动指一次，别静默失败。
+
+### 4.3 `GET /health`
+
+```json
+{ "ok": true, "name": "Quiddre Video", "version": "1.1.0", "port": 18923,
+  "ffmpeg": "D:\\Quiddre Video\\tools\\ffmpeg.exe", "ffmpegOk": true, "uptimeSec": 12, "jobs": 0 }
+```
+
+`name` 固定是 `Quiddre Video`，用来确认端口上跑的是自己人。`ffmpegOk` 为 false 说明安装不完整，别往下走。
+
+### 4.4 `POST /scan`
+
+扫描一个目录里的素材，绕过浏览器拿不到本地路径的限制。
+
+```json
+{ "dir": "D:\\Agnes\\output", "limit": 200 }
+```
+
+返回：
+
+```json
+{ "ok": true, "dir": "D:\\Agnes\\output", "count": 2,
+  "files": [ { "path": "D:\\Agnes\\output\\a.mp4", "name": "a.mp4", "size": 10485760,
+               "modified": "2026-12-04 22:20:11", "kind": "video" } ] }
+```
+
+`kind` 取 `video`、`image`、`audio`。按修改时间倒序，只扫当前层，不进子目录。
+
+### 4.5 `POST /project`
+
+一次把素材摆成时间线，不用自己拼 JSON。
+
+```json
+{
+  "name": "Agnes 剪辑",
+  "root": "D:\\工程\\我的.qvid",
+  "width": 1920, "height": 1080, "fps": 30,
+  "clips": [
+    { "path": "D:\\素材\\a.mp4", "start": 0, "duration": 6 },
+    { "path": "D:\\素材\\b.jpg", "start": 6, "duration": 4, "track": "main" },
+    { "path": "D:\\素材\\c.mp4", "start": 6, "duration": 4, "track": "overlay", "scale": 0.4, "x": 380, "y": -240 },
+    { "text": "标题", "start": 1, "duration": 4, "fontSize": 64, "color": "#E8C25C", "y": 300 },
+    { "path": "D:\\素材\\a.mp4", "type": "audio", "start": 0, "duration": 10, "volume": 0.8,
+      "delogo": { "enabled": true, "x": 0.72, "y": 0.04, "w": 0.24, "h": 0.12 } }
+  ]
+}
+```
+
+`clips` 元素字段都是可选的，规则：
+
+- 有 `path` 就是素材，没 `path` 有 `text` 就是文字。
+- `duration` 不写或为 0：视频用素材全长，图片默认 5 秒。
+- `track`：`main`（默认）、`overlay`、`audio`、`text`。不写按类型自动放。
+- `type`：强制指定 `video`、`image`、`audio`，一般不写。
+- `delogo`：见 3.5，比例制。
+- `autoLayout`：顶层布尔值。为 `true` 时忽略每个元素的 `start`，按数组顺序首尾相接排到主轨（视频用素材真实时长，图片和文字用各自 `duration`）。不确定素材时长就用它，最省事。
+- 其余 `volume`、`speed`、`opacity`、`scale`、`x`、`y`、`rotation`、`fadeIn`、`fadeOut`、`muted` 与工程字段同义。
+
+返回：
+
+```json
+{ "ok": true, "projectPath": "D:\\工程\\我的.qvid", "name": "Agnes 剪辑",
+  "width": 1920, "height": 1080, "fps": 30, "clips": 5, "length": 12.4,
+  "materials": 3, "warnings": [] }
+```
+
+`root` 不写就在临时目录建；`root` 已有工程则自动加时间戳后缀，不覆盖。
+
+### 4.6 `POST /open`
+
+```json
+{ "projectPath": "D:\\工程\\我的.qvid" }
+```
+
+用界面程序打开这个工程，用户接着手动剪。
+
+### 4.7 `POST /render`
+
+```json
+{ "projectPath": "D:\\工程\\我的.qvid", "out": "D:\\成片\\我的.mp4",
+  "width": 1920, "height": 1080, "sync": false }
+```
+
+- `out` 不写就写到临时目录，返回值里给路径。
+- `width/height` 不写用工程规格。
+- `sync: false`（默认）立即返回 `jobId`，用 `/jobs/{id}` 查进度。
+- `sync: true` 一直等到渲染完再返回，适合脚本，最长等 30 分钟。
+
+异步返回：
+
+```json
+{ "ok": true, "jobId": "j1_223010", "state": "queued" }
+```
+
+### 4.8 `GET /jobs/{id}`
+
+```json
+{ "ok": true, "job": { "id": "j1_223010", "state": "running", "progress": 0.37,
+  "file": null, "error": null, "total": 12.4, "elapsed": 3.2 } }
+```
+
+`state`：`queued`、`running`、`done`、`failed`。`failed` 时看 `error`。
+`progress` 是 ffmpeg 实际进度，不是估算。
+
+导出过程中会吃满 CPU，建议 Agnes 在这期间把预览降级或禁用。
+
+### 4.9 `POST /shutdown`
+
+无参数，服务体面退出。Agnes 退出时调一次。
+
+## 五、约束与注意事项
+
+- 两端必须同机同盘，接口只接受绝对路径。
+- 同一时刻只建议跑一个导出任务，多个会抢 CPU，进度也会互相拖慢。
+- 工程里的素材路径必须是有效的本地文件，缺了会跳过并在 `warnings` 里提示。
+- 去水印只支持固定矩形区域。
+- ffmpeg 只有 Quiddre 这一份，Agnes 包里不要再打包。
