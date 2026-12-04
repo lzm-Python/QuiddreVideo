@@ -9,7 +9,7 @@
     <AssemblyName>QuiddreVideo</AssemblyName>
     <RootNamespace>Quiddre</RootNamespace>
     <ApplicationIcon Condition="Exists('assets\quiddre.ico')">assets\quiddre.ico</ApplicationIcon>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Authors>Quiddre</Authors>
     <Product>Quiddre Video</Product>
     <Copyright>MIT License</Copyright>
@@ -42,6 +42,21 @@
   <ItemGroup>
     <None Include="tools\ffmpeg.exe" Condition="Exists('tools\ffmpeg.exe')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+  <!-- 接口自带的网页（Agnes 剪辑台），随包发布 -->
+  <ItemGroup>
+    <None Include="pages\*.html" Condition="Exists('pages')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>pages\%(Filename)%(Extension)</Link>
+    </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Include="docs\*.md" Condition="Exists('docs')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>docs\%(Filename)%(Extension)</Link>
     </None>
   </ItemGroup>
 
