@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quiddre Video · 剪辑接口</title>
+<style>
+  :root{
+    --bg:#141417; --panel:#1c1c21; --line:#2c2c33; --text:#e9e9ee; --dim:#8a8a95;
+    --gold:#e8c25c; --gold-2:#c9a13f; --ok:#4ec98a; --bad:#e06b6b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);
+       font:14px/1.6 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;}
+  .wrap{max-width:860px;margin:0 auto;padding:22px 20px 60px}
+  header{display:flex;align-items:center;gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+  .logo{width:32px;height:32px;border-radius:9px;background:linear-gradient(145deg,#26262c,#15151a);
+        border:1px solid #3a3a42;display:flex;align-items:center;justify-content:center;
+        color:var(--gold);font-weight:700;font-size:17px;letter-spacing:-1px}
+  h1{font-size:16px;margin:0;font-weight:600;letter-spacing:.5px}
+  h1 small{color:var(--dim);font-weight:400;font-size:12px;margin-left:8px}
+  .dot{width:8px;height:8px;border-radius:50%;background:#555;display:inline-block;margin-right:6px}
+  .dot.on{background:var(--ok);box-shadow:0 0 8px rgba(78,201,138,.6)}
+  .dot.off{background:var(--bad)}
+  #stat{margin-left:auto;font-size:12px;color:var(--dim)}
+  section{margin-top:22px}
+  .lbl{font-size:12px;color:var(--dim);margin-bottom:7px;letter-spacing:.4px}
+  .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+  input[type=text],input[type=number],select{
+    background:#101013;border:1px solid var(--line);color:var(--text);
+    padding:8px 10px;border-radius:7px;font:inherit;outline:none}
+  input[type=text]:focus,input[type=number]:focus,select:focus{border-color:var(--gold-2)}
+  .grow{flex:1;min-width:180px}
+  button{background:#26262d;border:1px solid #35353d;color:var(--text);font:inherit;
+         padding:8px 14px;border-radius:7px;cursor:pointer;transition:.15s}
+  button:hover{background:#2f2f38;border-color:#4a4a55}
+  button:disabled{opacity:.4;cursor:default}
+  button.primary{background:linear-gradient(180deg,var(--gold),var(--gold-2));color:#221a05;
+                 border-color:#b08d33;font-weight:600}
+  button.primary:hover{filter:brightness(1.08)}
+  .list{margin-top:10px;border:1px solid var(--line);border-radius:9px;overflow:hidden;
+        max-height:270px;overflow-y:auto;background:var(--panel)}
+  .item{display:flex;align-items:center;gap:10px;padding:9px 12px;border-bottom:1px solid #232329;
+        cursor:pointer;font-size:13px}
+  .item:last-child{border-bottom:0}
+  .item:hover{background:#232329}
+  .item input{accent-color:var(--gold-2);width:15px;height:15px}
+  .item .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .item .tag{font-size:11px;color:var(--dim);border:1px solid var(--line);
+             padding:1px 6px;border-radius:5px}
+  .item .sz{font-size:11px;color:var(--dim);min-width:64px;text-align:right}
+  .empty{padding:18px;color:var(--dim);font-size:13px;text-align:center}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+  .dl{display:flex;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+  .dl input{width:74px}
+  .dl span{color:var(--dim);font-size:12px}
+  .bar{height:6px;background:#101013;border-radius:4px;overflow:hidden;margin-top:14px;display:none}
+  .bar.on{display:block}
+  .bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,var(--gold-2),var(--gold));
+         transition:width .3s}
+  #msg{margin-top:14px;font-size:13px;padding:11px 13px;border-radius:8px;display:none;
+       background:#1d1d22;border:1px solid var(--line);word-break:break-all}
+  #msg.err{border-color:#5c2a2a;background:#241a1a;color:#f0b4b4}
+  #msg.ok{border-color:#2a5c40;background:#16241c;color:#a8e6c3}
+  .hint{font-size:12px;color:var(--dim);margin-top:8px}
+  .sw{display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer;user-select:none}
+  .sw input{accent-color:var(--gold-2);width:15px;height:15px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="logo">Q</div>
+    <h1>Quiddre Video<small>剪辑接口</small></h1>
+    <div id="stat"><span class="dot" id="dot"></span><span id="statTxt">未连接</span></div>
+  </header>
+
+  <section>
+    <div class="row">
+      <input type="text" id="port" value="18923" style="width:86px" title="端口">
+      <input type="text" id="dir" class="grow" placeholder="素材目录，例如 D:\Agnes\output">
+      <button id="btnScan">扫描</button>
+    </div>
+    <div class="hint">扫描当前目录这一层，按修改时间倒序。勾选的素材会按列表顺序首尾相接排到时间线上。</div>
+    <div class="list" id="list"><div class="empty">还没有扫描结果</div></div>
+    <div class="row" style="margin-top:8px">
+      <button id="btnAll">全选</button>
+      <button id="btnNone">清空</button>
+      <span class="hint" id="pickTxt" style="margin:0">已选 0 个</span>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="lbl">输出规格</div>
+    <div class="row">
+      <select id="size">
+        <option value="1920x1080">1920 × 1080</option>
+        <option value="1280x720">1280 × 720</option>
+        <option value="3840x2160">3840 × 2160</option>
+        <option value="1080x1920">1080 × 1920 竖屏</option>
+      </select>
+      <input type="number" id="each" value="0" min="0" step="0.5" style="width:96px"
+             title="每段时长，0 表示按素材原长">
+      <span class="hint" style="margin:0">每段时长（秒），0 为按素材原长，图片默认 5 秒</span>
+    </div>
+
+    <div class="lbl" style="margin-top:16px">
+      <label class="sw"><input type="checkbox" id="delogo"> 固定区域去水印</label>
+    </div>
+    <div class="dl" id="dlBox" style="display:none">
+      <span>X</span><input type="number" id="dX" value="72" min="0" max="100" step="1">
+      <span>%</span>
+      <span>Y</span><input type="number" id="dY" value="4" min="0" max="100" step="1">
+      <span>%</span>
+      <span>宽</span><input type="number" id="dW" value="24" min="1" max="100" step="1">
+      <span>%</span>
+      <span>高</span><input type="number" id="dH" value="12" min="1" max="100" step="1">
+      <span>%</span>
+    </div>
+    <div class="hint" id="dlHint" style="display:none">按占画面宽高的百分比填，左上角为 X、Y。适用于位置固定的台标、水印。</div>
+
+    <div class="row" style="margin-top:18px">
+      <button class="primary" id="btnBuild">建工程并打开</button>
+      <button id="btnRender">后台导出成片</button>
+    </div>
+    <div class="bar" id="bar"><i id="barIn"></i></div>
+    <div id="msg"></div>
+  </section>
+
+  <div class="hint" style="margin-top:22px;line-height:1.9">
+    需要先启动服务：QuiddreVideo.exe --serve（端口 18923）。本页也可以直接由该服务托管，地址 http://127.0.0.1:18923/ 。
+  </div>
+
+</div>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const listEl = $('list'), msgEl = $('msg');
+  let files = [], picked = new Set(), polling = null;
+
+  const base = () => 'http://127.0.0.1:' + ($('port').value.trim() || '18923');
+  const headers = () => ({ 'Content-Type': 'application/json' });
+
+  function say(text, kind) {
+    msgEl.textContent = text;
+    msgEl.className = kind || '';
+    msgEl.style.display = 'block';
+  }
+  function clearMsg() { msgEl.style.display = 'none'; }
+
+  async function api(path, body) {
+    const opt = body ? { method: 'POST', headers: headers(), body: JSON.stringify(body) }
+                     : { headers: headers() };
+    let r;
+    try { r = await fetch(base() + path, opt); }
+    catch (e) { throw new Error('连不上服务，先运行 QuiddreVideo.exe --serve'); }
+    let j;
+    try { j = await r.json(); } catch (e) { throw new Error('返回不是 JSON，HTTP ' + r.status); }
+    if (!r.ok || j.ok === false) throw new Error(j.error || ('HTTP ' + r.status));
+    return j;
+  }
+
+  async function health() {
+    const dot = $('dot'), txt = $('statTxt');
+    try {
+      const j = await api('/health');
+      dot.className = 'dot on';
+      txt.textContent = 'v' + j.version + (j.ffmpegOk ? ' 就绪' : ' 缺少 ffmpeg');
+    } catch (e) {
+      dot.className = 'dot off';
+      txt.textContent = '未连接';
+    }
+  }
+
+  function human(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(0) + ' KB';
+    if (n < 1073741824) return (n / 1048576).toFixed(1) + ' MB';
+    return (n / 1073741824).toFixed(2) + ' GB';
+  }
+
+  function renderList() {
+    if (!files.length) { listEl.innerHTML = '<div class="empty">这个目录里没有可用的素材</div>'; return; }
+    listEl.innerHTML = '';
+    files.forEach(f => {
+      const d = document.createElement('label');
+      d.className = 'item';
+      const c = document.createElement('input');
+      c.type = 'checkbox';
+      c.checked = picked.has(f.path);
+      c.onchange = () => { c.checked ? picked.add(f.path) : picked.delete(f.path); count(); };
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = f.name;
+      const tg = document.createElement('span'); tg.className = 'tag';
+      tg.textContent = f.kind === 'video' ? '视频' : f.kind === 'image' ? '图片' : '音频';
+      const sz = document.createElement('span'); sz.className = 'sz'; sz.textContent = human(f.size);
+      d.append(c, nm, tg, sz);
+      listEl.appendChild(d);
+    });
+    count();
+  }
+
+  function count() {
+    $('pickTxt').textContent = '已选 ' + picked.size + ' 个';
+  }
+
+  async function scan() {
+    const dir = $('dir').value.trim();
+    if (!dir) { say('先填素材目录', 'err'); return; }
+    clearMsg();
+    $('btnScan').disabled = true;
+    try {
+      const j = await api('/scan', { dir: dir, limit: 300 });
+      files = j.files || [];
+      picked.clear();
+      renderList();
+      say('扫描到 ' + j.count + ' 个文件', 'ok');
+    } catch (e) { say(e.message, 'err'); }
+    $('btnScan').disabled = false;
+  }
+
+  function delogoPayload() {
+    if (!$('delogo').checked) return null;
+    return {
+      enabled: true,
+      x: (+$('dX').value || 0) / 100,
+      y: (+$('dY').value || 0) / 100,
+      w: (+$('dW').value || 0) / 100,
+      h: (+$('dH').value || 0) / 100
+    };
+  }
+
+  function buildClips() {
+    const each = +$('each').value || 0;
+    const dg = delogoPayload();
+    return [...picked].map(p => {
+      const f = files.find(x => x.path === p) || {};
+      const c = { path: p };
+      if (each > 0) c.duration = each;
+      if (dg && f.kind !== 'audio') c.delogo = dg;
+      return c;
+    });
+  }
+
+  function spec() {
+    const [w, h] = $('size').value.split('x').map(Number);
+    return { width: w, height: h, fps: 30 };
+  }
+
+  async function makeProject() {
+    if (!picked.size) { say('先勾选素材', 'err'); return null; }
+    clearMsg();
+    const s = spec();
+    const body = Object.assign({
+      name: 'Agnes 剪辑 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      autoLayout: true,
+      clips: buildClips()
+    }, s);
+    const j = await api('/project', body);
+    if (j.warnings && j.warnings.length) say('工程已建，' + j.warnings.join('；'), 'ok');
+    else say('工程已建：' + j.projectPath + '（' + j.clips + ' 段，' + j.length.toFixed(1) + ' 秒）', 'ok');
+    return j.projectPath;
+  }
+
+  async function buildAndOpen() {
+    $('btnBuild').disabled = true;
+    try {
+      const p = await makeProject();
+      if (!p) return;
+      await api('/open', { projectPath: p });
+      say('已打开剪辑窗口：' + p, 'ok');
+    } catch (e) { say(e.message, 'err'); }
+    $('btnBuild').disabled = false;
+  }
+
+  function setBar(v) {
+    $('bar').className = 'bar on';
+    $('barIn').style.width = Math.max(0, Math.min(1, v)) * 100 + '%';
+  }
+
+  async function renderOut() {
+    $('btnRender').disabled = true;
+    try {
+      const p = await makeProject();
+      if (!p) return;
+      const j = await api('/render', { projectPath: p, sync: false });
+      say('已开始导出，任务 ' + j.jobId, 'ok');
+      setBar(0);
+      poll(j.jobId);
+    } catch (e) { say(e.message, 'err'); $('btnRender').disabled = false; }
+  }
+
+  async function poll(id) {
+    if (polling) clearInterval(polling);
+    polling = setInterval(async () => {
+      try {
+        const j = await api('/jobs/' + encodeURIComponent(id));
+        const job = j.job;
+        setBar(job.progress || 0);
+        if (job.state === 'done') {
+          clearInterval(polling); polling = null;
+          setBar(1);
+          say('导出完成：' + job.file, 'ok');
+          $('btnRender').disabled = false;
+        } else if (job.state === 'failed') {
+          clearInterval(polling); polling = null;
+          say('导出失败：' + (job.error || '未知原因'), 'err');
+          $('btnRender').disabled = false;
+        }
+      } catch (e) {
+        clearInterval(polling); polling = null;
+        say(e.message, 'err');
+        $('btnRender').disabled = false;
+      }
+    }, 900);
+  }
+
+  $('btnScan').onclick = scan;
+  $('dir').addEventListener('keydown', e => { if (e.key === 'Enter') scan(); });
+  $('btnAll').onclick = () => { files.forEach(f => picked.add(f.path)); renderList(); };
+  $('btnNone').onclick = () => { picked.clear(); renderList(); };
+  $('delogo').onchange = () => {
+    const on = $('delogo').checked;
+    $('dlBox').style.display = on ? 'flex' : 'none';
+    $('dlHint').style.display = on ? 'block' : 'none';
+  };
+  $('btnBuild').onclick = buildAndOpen;
+  $('btnRender').onclick = renderOut;
+  $('port').addEventListener('change', health);
+
+  health();
+  setInterval(health, 6000);
+})();
+</script>
+</body>
+</html>
