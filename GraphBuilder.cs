@@ -46,6 +46,7 @@ namespace Quiddre
                     }
                     var mat = ctx.FindMaterial(clip.MaterialId);
                     if (mat == null || !File.Exists(mat.Path)) continue;
+                    if (preview && mat.Kind == ClipKind.Video && mat.Path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase)) { }
                     var srcOffset = clip.In + (vs - clip.Start) * Math.Max(0.1, clip.Speed);
                     var srcDur = (ve - vs) * Math.Max(0.1, clip.Speed);
                     srcDur = Math.Max(0.05, srcDur);
@@ -85,15 +86,37 @@ namespace Quiddre
                 if (th % 2 == 1) th++;
 
                 var sb = new StringBuilder();
-                sb.Append($"[{vc.input}:v]fps={N(doc.Fps)},scale={tw}:{th}:flags=bicubic,format=rgba");
+                sb.Append($"[{vc.input}:v]fps={N(doc.Fps)},scale={tw}:{th}:flags=bicubic");
+                var dl = clip.Delogo;
+                if (dl != null && dl.Enabled && dl.W > 0.001 && dl.H > 0.001)
+                {
+                    // delogo 要求整块区域落在画面内侧：x、y 至少为 1，右边和下边至少留 1 像素，
+                    // 否则 ffmpeg 报 "Logo area is outside of the frame" 并整条命令失败。
+                    int dx = (int)Math.Round(Math.Max(0, Math.Min(1, dl.X)) * tw);
+                    int dy = (int)Math.Round(Math.Max(0, Math.Min(1, dl.Y)) * th);
+                    int dw = (int)Math.Round(Math.Max(0.002, Math.Min(1, dl.W)) * tw);
+                    int dh = (int)Math.Round(Math.Max(0.002, Math.Min(1, dl.H)) * th);
+                    if (dx < 1) dx = 1;
+                    if (dy < 1) dy = 1;
+                    if (dx > tw - 3) dx = Math.Max(1, tw - 3);
+                    if (dy > th - 3) dy = Math.Max(1, th - 3);
+                    if (dw < 2) dw = 2;
+                    if (dh < 2) dh = 2;
+                    if (dx + dw > tw - 1) dw = tw - 1 - dx;
+                    if (dy + dh > th - 1) dh = th - 1 - dy;
+                    if (dw < 2) dw = 2;
+                    if (dh < 2) dh = 2;
+                    sb.Append($",delogo=x={dx}:y={dy}:w={dw}:h={dh}");
+                }
+                sb.Append(",format=rgba");
                 var c = clip.Color ?? new ColorSpec();
                 if (!c.IsDefault)
                 {
                     sb.Append($",eq=brightness={N(c.Brightness)}:contrast={N(c.Contrast)}:saturation={N(c.Saturation)}");
                 }
-                if (Math.Abs(c.Temperature) > 0.001)
+                if (Math.Abs(clip.Color.Temperature) > 0.001)
                 {
-                    var warm = c.Temperature;
+                    var warm = clip.Color?.Temperature ?? 0;
                     sb.Append($",colorbalance=rs={N(warm * 0.3)}:bs={N(-warm * 0.3)}");
                 }
                 if (Math.Abs(clip.Rotation) > 0.01)
