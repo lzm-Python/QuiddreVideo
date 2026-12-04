@@ -62,6 +62,19 @@ namespace Quiddre
         public double Duration { get; set; } = 0.5;
     }
 
+    /// <summary>
+    /// 去水印区域。X/Y/W/H 都是 0–1 的相对比例（相对画面左上角与宽高），
+    /// 与素材分辨率无关，这样 Agnes 在预览图上框一下就能直接换算。
+    /// </summary>
+    public class DelogoSpec
+    {
+        public bool Enabled { get; set; }
+        public double X { get; set; }
+        public double Y { get; set; }
+        public double W { get; set; }
+        public double H { get; set; }
+    }
+
     public class Clip
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -85,6 +98,9 @@ namespace Quiddre
         public ColorSpec Color { get; set; } = new ColorSpec();
         public TextSpec Text { get; set; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public DelogoSpec Delogo { get; set; }
+
         [JsonIgnore] public double End => Start + Duration;
         [JsonIgnore] public bool HasVisual => Kind == ClipKind.Video || Kind == ClipKind.Image || Kind == ClipKind.Text;
         public Clip Clone() => new Clip
@@ -94,7 +110,8 @@ namespace Quiddre
             Opacity = Opacity, X = X, Y = Y, Scale = Scale, Rotation = Rotation, FadeIn = FadeIn, FadeOut = FadeOut,
             Transition = new TransitionSpec { Type = Transition.Type, Duration = Transition.Duration },
             Color = new ColorSpec { Brightness = Color.Brightness, Contrast = Color.Contrast, Saturation = Color.Saturation, Temperature = Color.Temperature },
-            Text = Text == null ? null : new TextSpec { Content = Text.Content, FontSize = Text.FontSize, Color = Text.Color, X = Text.X, Y = Text.Y, Shadow = Text.Shadow }
+            Text = Text == null ? null : new TextSpec { Content = Text.Content, FontSize = Text.FontSize, Color = Text.Color, X = Text.X, Y = Text.Y, Shadow = Text.Shadow },
+            Delogo = Delogo == null ? null : new DelogoSpec { Enabled = Delogo.Enabled, X = Delogo.X, Y = Delogo.Y, W = Delogo.W, H = Delogo.H }
         };
     }
 
