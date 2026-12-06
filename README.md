@@ -1,6 +1,6 @@
 # Quiddre Video
 
-一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，非商用、开源。
+一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，MIT 开源。
 
 ## 它和剪映的关系
 
@@ -155,4 +155,6 @@ QuiddreVideo.exe --selftest
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。仅供学习与个人使用，作者不对商用后果负责。
+本项目代码采用 MIT 许可，全文见 [LICENSE](LICENSE)。可自由使用、修改、商用与闭源分发，只需保留版权与许可声明；作者不对使用后果承担责任。
+
+随包分发的第三方组件不适用 MIT：`tools/` 下的 FFmpeg 4.1.0 静态版含 libx264，按 GPL 系列许可分发，与本程序为两个独立可执行文件，属聚合分发，不影响本项目自身代码的 MIT 授权；Whisper.net 遵循 MIT，.NET 运行时遵循 MIT。
