@@ -1,6 +1,6 @@
 # Quiddre Video
 
-一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，MIT 开源。
+一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，非商用、开源。
 
 ## 它和剪映的关系
 
@@ -109,6 +109,21 @@ dotnet publish -c Release -r win-x64 --self-contained false -o publish-lite
 
 两者功能完全一致，差别只是运行时由谁提供。压缩成 zip 后分别是 ~100MB 和 ~26MB。
 
+**轻量版（1.2.0 起，约 21MB）**：在精简版基础上再瘦一遍，磁盘占用降到原来的三成。
+
+```powershell
+# 1. 先按上面的精简版发布
+# 2. 用 UPX 压 ffmpeg —— 61.5MB 降到 18.2MB，这是唯一的大头
+upx --best tools\ffmpeg.exe
+# 3. 把演示素材换成小尺寸版本（3.3MB -> 0.22MB）
+```
+
+代价是 ffmpeg 每次启动多约 0.33 秒（体积换启动）。实测单次调用 326ms -> 655ms。
+
+不要用 `--lzma`：体积只再省 3MB，启动却要慢到 1635ms，画质和体积都不划算。
+
+已知风险：UPX 压缩过的 exe 可能被杀软误报（HackTool/UPX 一类）。真被拦了，把原版 ffmpeg 放回 `tools/` 即可，或在"设置"里指定外部 ffmpeg 路径，程序不校验文件哈希。
+
 FFmpeg 放在 `tools/` 下即可，也可以在"设置"里指定外部路径。要求 ffmpeg 带 `libx264`、`drawtext`、`loudnorm/atempo` 等常用滤镜；本项目自带的是 4.1.0 静态版（约 61MB，是全包最大的一块）。不依赖 ffprobe：媒体探测直接解析 `ffmpeg -hide_banner -i <file>` 的文本输出。
 
 ## 对外接口
@@ -155,6 +170,4 @@ QuiddreVideo.exe --selftest
 
 ## 许可
 
-本项目代码采用 MIT 许可，全文见 [LICENSE](LICENSE)。可自由使用、修改、商用与闭源分发，只需保留版权与许可声明；作者不对使用后果承担责任。
-
-随包分发的第三方组件不适用 MIT：`tools/` 下的 FFmpeg 4.1.0 静态版含 libx264，按 GPL 系列许可分发，与本程序为两个独立可执行文件，属聚合分发，不影响本项目自身代码的 MIT 授权；Whisper.net 遵循 MIT，.NET 运行时遵循 MIT。
+MIT，见 [LICENSE](LICENSE)。仅供学习与个人使用，作者不对商用后果负责。
