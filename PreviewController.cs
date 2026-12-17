@@ -8,7 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Media;
-using System.Windows.Shapes;
+using System.Windows.Controls;
 using System.Windows.Threading;
 using Path = System.IO.Path;
 
@@ -56,7 +56,7 @@ namespace Quiddre
         /// <summary>超过这个长度的工程不再一次性渲染，避免等太久。</summary>
         const double MaxFullSeconds = 900;
 
-        public PreviewController(Rectangle surface, ProjectContext ctx)
+        public PreviewController(Border surface, ProjectContext ctx)
         {
             _ctx = ctx;
             _mp.ScrubbingEnabled = true;
@@ -72,7 +72,7 @@ namespace Quiddre
                 AlignmentX = AlignmentX.Center,
                 AlignmentY = AlignmentY.Center
             };
-            if (surface != null) surface.Fill = _brush;
+            if (surface != null) surface.Background = _brush;
             _mp.MediaEnded += OnEnded;
             _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
             _timer.Tick += OnTick;
