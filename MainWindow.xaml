@@ -51,60 +51,115 @@
                 <ColumnDefinition Width="310"/>
             </Grid.ColumnDefinitions>
 
-            <!-- 素材库 -->
+            <!-- 素材库 / 分类面板 -->
             <Border Grid.Column="0" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,0,1,0">
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="34"/>
+                        <RowDefinition Height="38"/>
                         <RowDefinition Height="*"/>
                         <RowDefinition Height="26"/>
                     </Grid.RowDefinitions>
-                    <TextBlock Grid.Row="0" Text="素材库" Foreground="{StaticResource Muted}" FontSize="12" Margin="12,9,0,0"/>
-                    <ListBox x:Name="MediaList" Grid.Row="1" Style="{StaticResource DarkList}" Margin="6,0"
-                             MouseDoubleClick="OnMediaDoubleClick"
-                             PreviewMouseLeftButtonDown="OnMediaMouseDown"
-                             PreviewMouseMove="OnMediaDragStart">
-                        <ListBox.ItemContainerStyle>
-                            <Style TargetType="ListBoxItem">
-                                <Setter Property="Background" Value="Transparent"/>
-                                <Setter Property="Template">
-                                    <Setter.Value>
-                                        <ControlTemplate TargetType="ListBoxItem">
-                                            <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5">
-                                                <ContentPresenter/>
-                                            </Border>
-                                            <ControlTemplate.Triggers>
-                                                <Trigger Property="IsMouseOver" Value="True">
-                                                    <Setter TargetName="bd" Property="Background" Value="#26262D"/>
-                                                </Trigger>
-                                                <Trigger Property="IsSelected" Value="True">
-                                                    <Setter TargetName="bd" Property="Background" Value="#2F3540"/>
-                                                </Trigger>
-                                            </ControlTemplate.Triggers>
-                                        </ControlTemplate>
-                                    </Setter.Value>
-                                </Setter>
-                            </Style>
-                        </ListBox.ItemContainerStyle>
-                        <ListBox.ItemTemplate>
-                            <DataTemplate>
-                                <Grid Margin="4,3" Height="52">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="76"/>
-                                        <ColumnDefinition Width="*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <Border CornerRadius="4" Background="#303038" ClipToBounds="True">
-                                        <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
-                                    </Border>
-                                    <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
-                                        <TextBlock Text="{Binding Name}" Foreground="{StaticResource Fg}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding MissingLabel}" Foreground="#E0674F" FontSize="10" Margin="0,3,0,0"/>
-                                        <TextBlock Text="{Binding Duration, StringFormat={}{0:0.0}s}" Foreground="{StaticResource Muted}" FontSize="10" Margin="0,3,0,0"/>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0">
+                        <Button x:Name="TabMedia"  Style="{StaticResource TabBtn}" Content="媒体" Tag="media"  Click="OnTabClick"/>
+                        <Button x:Name="TabAudio"  Style="{StaticResource TabBtn}" Content="音频" Tag="audio"  Click="OnTabClick"/>
+                        <Button x:Name="TabText"   Style="{StaticResource TabBtn}" Content="文字" Tag="text"   Click="OnTabClick"/>
+                        <Button x:Name="TabEffect" Style="{StaticResource TabBtn}" Content="特效" Tag="effect" Click="OnTabClick"/>
+                        <Button x:Name="TabTrans"  Style="{StaticResource TabBtn}" Content="转场" Tag="trans"  Click="OnTabClick"/>
+                        <Button x:Name="TabFilter" Style="{StaticResource TabBtn}" Content="滤镜" Tag="filter" Click="OnTabClick"/>
+                    </StackPanel>
+
+                    <Grid Grid.Row="1">
+                        <ListBox x:Name="MediaList" Style="{StaticResource DarkList}" Margin="6,0"
+                                 MouseDoubleClick="OnMediaDoubleClick"
+                                 PreviewMouseLeftButtonDown="OnMediaMouseDown"
+                                 PreviewMouseMove="OnMediaDragStart">
+                            <ListBox.ContextMenu>
+                                <ContextMenu>
+                                    <MenuItem Header="重新定位这一个…" Click="OnRelinkOne"/>
+                                    <MenuItem Header="按文件夹批量重新定位…" Click="OnRelinkFolder"/>
+                                    <Separator/>
+                                    <MenuItem Header="从项目移除" Click="OnRemoveMedia"/>
+                                </ContextMenu>
+                            </ListBox.ContextMenu>
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="#26262D"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="#2F3540"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Grid Margin="4,3" Height="52">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="76"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <Border CornerRadius="4" Background="#303038" ClipToBounds="True">
+                                            <Image Source="{Binding Thumb}" Stretch="UniformToFill"/>
+                                        </Border>
+                                        <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding Name}" Foreground="{StaticResource Fg}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                            <TextBlock Text="{Binding MissingLabel}" Foreground="#E0674F" FontSize="10" Margin="0,3,0,0"/>
+                                            <TextBlock Text="{Binding Duration, StringFormat={}{0:0.0}s}" Foreground="{StaticResource Muted}" FontSize="10" Margin="0,3,0,0"/>
+                                        </StackPanel>
+                                    </Grid>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+
+                        <ListBox x:Name="PresetList" Style="{StaticResource DarkList}" Margin="6,0" Visibility="Collapsed"
+                                 MouseLeftButtonUp="OnPresetClick">
+                            <ListBox.ItemContainerStyle>
+                                <Style TargetType="ListBoxItem">
+                                    <Setter Property="Background" Value="Transparent"/>
+                                    <Setter Property="Template">
+                                        <Setter.Value>
+                                            <ControlTemplate TargetType="ListBoxItem">
+                                                <Border x:Name="bd" Background="{TemplateBinding Background}" CornerRadius="5" Padding="8,6" Margin="0,2">
+                                                    <ContentPresenter/>
+                                                </Border>
+                                                <ControlTemplate.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="#2B2B33"/>
+                                                    </Trigger>
+                                                    <Trigger Property="IsSelected" Value="True">
+                                                        <Setter TargetName="bd" Property="Background" Value="#3A3320"/>
+                                                    </Trigger>
+                                                </ControlTemplate.Triggers>
+                                            </ControlTemplate>
+                                        </Setter.Value>
+                                    </Setter>
+                                </Style>
+                            </ListBox.ItemContainerStyle>
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel>
+                                        <TextBlock Text="{Binding Name}" Foreground="{StaticResource Fg}" FontSize="12"/>
+                                        <TextBlock Text="{Binding Desc}" Foreground="{StaticResource Muted}" FontSize="10"
+                                                   TextWrapping="Wrap" Margin="0,3,0,0"/>
                                     </StackPanel>
-                                </Grid>
-                            </DataTemplate>
-                        </ListBox.ItemTemplate>
-                    </ListBox>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
+
                     <TextBlock x:Name="MediaCount" Grid.Row="2" Text="共 0 项" Foreground="{StaticResource Muted}" FontSize="10" Margin="12,6,0,0"/>
                 </Grid>
             </Border>
@@ -126,6 +181,7 @@
                         </StackPanel>
                     </Border>
                     <TextBlock x:Name="PreviewHint" Text="导入素材后拖到时间线，按空格播放" Foreground="#55555E" FontSize="12"
+                               TextAlignment="Center" TextWrapping="Wrap" LineHeight="22" MaxWidth="420"
                                HorizontalAlignment="Center" VerticalAlignment="Center"/>
                 </Grid>
                 <Border Grid.Row="1" Background="{StaticResource Panel}" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0">
