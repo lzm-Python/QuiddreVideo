@@ -192,10 +192,11 @@ namespace Quiddre
             };
         }
 
-        void OnPresetClick(object sender, MouseButtonEventArgs e)
+        void OnPresetItemClick(object sender, MouseButtonEventArgs e)
         {
             if (_ctx == null) return;
-            if (PresetList.SelectedItem is not PresetEntry entry) return;
+            if (sender is not ListBoxItem item) return;
+            if (item.DataContext is not PresetEntry entry) return;
             switch (_tab)
             {
                 case "text": AddTextPreset(entry); break;
@@ -203,11 +204,11 @@ namespace Quiddre
                 case "trans": ApplyTransition(entry); break;
                 case "effect": ApplyEffect(entry); break;
             }
-            PresetList.SelectedItem = null;
         }
 
         void AddTextPreset(PresetEntry entry)
         {
+            PushUndo(true);
             var track = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Text);
             if (track == null)
             {
@@ -242,6 +243,7 @@ namespace Quiddre
             var c = _selected;
             if (c == null) { Status("先在时间线上点一个片段"); return; }
             if (c.Kind == ClipKind.Audio) { Status("音频片段没有画面"); return; }
+            PushUndo(true);
             c.ColorOr().Preset = (ColorPreset)entry.Tag;
             MarkDirty();
             BuildProps(c);
@@ -252,6 +254,7 @@ namespace Quiddre
         {
             var c = _selected;
             if (c == null) { Status("先在时间线上点一个片段"); return; }
+            PushUndo(true);
             var t = c.TransitionOr();
             t.Type = (TransitionType)entry.Tag;
             if (t.Duration <= 0.05) t.Duration = 0.5;
@@ -264,6 +267,7 @@ namespace Quiddre
         {
             var c = _selected;
             if (c == null) { Status("先在时间线上点一个片段"); return; }
+            PushUndo(true);
             if (entry.Tag is Action<Clip> act) act(c);
             MarkDirty();
             BuildProps(c);
