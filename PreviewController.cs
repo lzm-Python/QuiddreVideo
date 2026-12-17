@@ -11,6 +11,10 @@ using System.Windows.Threading;
 
 namespace Quiddre
 {
+    /// <summary>
+    /// 预览用的是"分段预渲染 + MediaElement 播放"，不是实时解码整条时间线。
+    /// 每 8 秒一段，段文件按时间线哈希缓存，改参数只让缓存失效、不会重算别的段。
+    /// </summary>
     public class PreviewController
     {
         readonly MediaElement _player;
@@ -22,7 +26,9 @@ namespace Quiddre
         double _chunkStart;
         double _chunkDur;
         string _chunkFile;
-        CancellationTokenSource _cts;
+        string _loadedFile;          // 当前 MediaElement 里真正装着哪个文件，用来避免重复设 Source
+        CancellationTokenSource _renderCts;
+        int _renderSeq;
         readonly DispatcherTimer _timer;
 
         public event Action<double> PlayheadChanged;
@@ -41,7 +47,16 @@ namespace Quiddre
             _timer.Tick += (s, e) =>
             {
                 if (!IsPlaying) return;
-                var t = _chunkStart + _player.Position.TotalSeconds;
+                double t;
+                try { t = _chunkStart + _player.Position.TotalSeconds; } catch { return; }
+                // 播放到段落尾部就切下一段；等 MediaEnded 会有一帧黑屏
+                if (t >= _chunkStart + _chunkDur - 0.08 && _chunkStart + _chunkDur < _ctx.Timeline.Length - 0.05)
+                {
+                    Playhead = _chunkStart + _chunkDur;
+                    PlayheadChanged?.Invoke(Playhead);
+                    _ = PlayFromCurrent();
+                    return;
+                }
                 Playhead = t;
                 PlayheadChanged?.Invoke(t);
             };
@@ -65,10 +80,7 @@ namespace Quiddre
             _ = PlayFromCurrent();
         }
 
-        public void Toggle()
-        {
-            if (IsPlaying) Pause(); else Play();
-        }
+        public void Toggle() { if (IsPlaying) Pause(); else Play(); }
 
         public void Play()
         {
@@ -94,13 +106,14 @@ namespace Quiddre
 
         async Task ShowPausedFrame()
         {
+            var seq = ++_renderSeq;
             try
             {
                 var idx = (int)Math.Floor(Playhead / ChunkSeconds);
                 _chunkStart = idx * ChunkSeconds;
                 _chunkDur = Math.Min(ChunkSeconds, Math.Max(0.2, _ctx.Timeline.Length - _chunkStart));
-                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur, CancellationToken.None);
-                if (path == null) return;
+                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur);
+                if (path == null || seq != _renderSeq) return;
                 await LoadAndPosition(path, Playhead - _chunkStart, false);
             }
             catch { }
@@ -108,14 +121,15 @@ namespace Quiddre
 
         async Task PlayFromCurrent()
         {
+            var seq = ++_renderSeq;
             try
             {
                 var idx = (int)Math.Floor(Playhead / ChunkSeconds);
                 _chunkStart = idx * ChunkSeconds;
                 _chunkDur = Math.Min(ChunkSeconds, Math.Max(0.2, _ctx.Timeline.Length - _chunkStart));
-                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur, CancellationToken.None);
+                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur);
                 if (path == null) { IsPlaying = false; return; }
-                if (!IsPlaying) return;
+                if (seq != _renderSeq || !IsPlaying) return;
                 await LoadAndPosition(path, Playhead - _chunkStart, true);
             }
             catch (Exception ex) { Error?.Invoke(ex.Message); IsPlaying = false; }
@@ -124,34 +138,47 @@ namespace Quiddre
         async Task LoadAndPosition(string path, double offset, bool play)
         {
             _chunkFile = path;
-            _player.Source = new Uri(path);
-            await WaitMediaOpened(4000);
+            // 同一个文件不重设 Source：重设等于重新打开，会白等一次 MediaOpened
+            if (!string.Equals(_loadedFile, path, StringComparison.OrdinalIgnoreCase))
+            {
+                _loadedFile = path;
+                _player.Source = new Uri(path);
+                if (!await WaitMediaOpened(2500)) { _loadedFile = null; return; }
+            }
             try
             {
-                _player.Position = TimeSpan.FromSeconds(Math.Max(0, Math.Min(offset, _chunkDur - 0.05)));
+                var max = Math.Max(0, _chunkDur - 0.05);
+                _player.Position = TimeSpan.FromSeconds(Math.Max(0, Math.Min(offset, max)));
             }
             catch { }
             if (play) _player.Play(); else _player.Pause();
         }
 
-        async Task WaitMediaOpened(int timeoutMs)
+        async Task<bool> WaitMediaOpened(int timeoutMs)
         {
             var tcs = new TaskCompletionSource<bool>();
             void Handler(object s, RoutedEventArgs e) { tcs.TrySetResult(true); }
+            void Fail(object s, ExceptionRoutedEventArgs e) { tcs.TrySetResult(false); }
             _player.MediaOpened += Handler;
+            _player.MediaFailed += Fail;
             try
             {
-                await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+                var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
+                return done == tcs.Task && tcs.Task.Result;
             }
-            finally { _player.MediaOpened -= Handler; }
+            finally { _player.MediaOpened -= Handler; _player.MediaFailed -= Fail; }
         }
 
+        /// <summary>时间线内容变了（改参数、撤销、删除片段）时调用，强制重算当前这一段的预览。</summary>
         public void Invalidate()
         {
-            // 缓存键随时间线内容变化，这里无需主动剔除
+            _loadedFile = null;
+            _chunkFile = null;
+            try { _player.Stop(); _player.Source = null; } catch { }
+            _ = ShowPausedFrame();
         }
 
-        async Task<string> EnsureChunk(double t0, double t1, CancellationToken ct)
+        async Task<string> EnsureChunk(double t0, double t1)
         {
             if (t1 - t0 < 0.05) return null;
             var w = 640;
@@ -162,17 +189,21 @@ namespace Quiddre
             var file = Path.Combine(_ctx.PreviewDir, key + ".mp4");
             if (File.Exists(file) && new FileInfo(file).Length > 1024) return file;
 
+            _renderCts?.Cancel();
+            var cts = new CancellationTokenSource();
+            _renderCts = cts;
             BusyChanged?.Invoke(true, "正在生成预览");
             try
             {
                 var tmp = Path.Combine(_ctx.TmpDir, key + ".mp4");
                 var plan = GraphBuilder.Build(_ctx, t0, t1, w, h, true, tmp, _ctx.CacheDir);
-                var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, t1 - t0, null, null, ct);
+                var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, t1 - t0, null, null, cts.Token);
                 if (rc != 0 || !File.Exists(tmp)) { Error?.Invoke("预览渲染失败"); return null; }
                 if (File.Exists(file)) File.Delete(file);
                 File.Move(tmp, file);
                 return file;
             }
+            catch (OperationCanceledException) { return null; }
             catch (Exception ex) { Error?.Invoke(ex.Message); return null; }
             finally { BusyChanged?.Invoke(false, null); }
         }
