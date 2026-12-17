@@ -11,6 +11,8 @@ namespace Quiddre
     public class TimelineView : FrameworkElement
     {
         public TimelineDoc Doc { get; set; }
+        /// <summary>用来查素材真实长度，拖动裁剪时不能拉过素材末尾。</summary>
+        public ProjectContext Ctx { get; set; }
         public double Pps { get; private set; } = 80;
         public double ScrollX { get; private set; } = 0;
         public double Playhead { get; set; } = 0;
@@ -26,7 +28,7 @@ namespace Quiddre
         const double RulerH = 26;
 
         bool dragging;
-        int dragMode; // 0 移动, 1 左边缘, 2 右边缘, 3 播放头
+        int dragMode; // 0 move, 1 left, 2 right, 3 playhead
         double dragOriginTime;
         double dragClipStart;
         double dragClipIn;
@@ -280,26 +282,34 @@ namespace Quiddre
             if (dragging && Selected != null && dragMode < 3)
             {
                 var t = TimeAt(p.X);
+                var snap = SnapTime(t, Selected);
                 if (dragMode == 0)
                 {
                     var newStart = Math.Max(0, dragClipStart + (t - dragOriginTime));
-                    Selected.Start = SnapValue(newStart, Selected);
-                    if (Selected.Start < 0) Selected.Start = 0;
+                    Selected.Start = Math.Max(0, SnapValue(newStart, Selected));
                 }
                 else if (dragMode == 1)
                 {
-                    var delta = SnapValue(t, Selected) - dragClipStart;
-                    if (delta > 0 && dragClipDur - delta >= 0.1)
-                    {
-                        Selected.Start = dragClipStart + delta;
-                        Selected.In = Math.Max(0, dragClipIn + delta * Selected.Speed);
-                        Selected.Duration = dragClipDur - delta;
-                    }
+                    // 拖左边缘：向左拉长、向右缩短都要支持。
+                    // 两个硬约束——Start 不能小于 0，In 不能小于 0（否则会拉到素材开头之前）。
+                    var newStart = SnapValue(Math.Max(0, t), Selected);
+                    var delta = newStart - dragClipStart;
+                    var sp = Math.Max(0.1, Selected.Speed);
+                    var maxLeft = Math.Min(dragClipIn / sp, dragClipStart); // 可为正数
+                    if (delta < -maxLeft) delta = -maxLeft;
+                    if (dragClipDur - delta < 0.1) delta = dragClipDur - 0.1;
+                    Selected.Start = Math.Max(0, dragClipStart + delta);
+                    Selected.In = Math.Max(0, dragClipIn + delta * sp);
+                    Selected.Duration = Math.Max(0.1, dragClipDur - delta);
                 }
                 else if (dragMode == 2)
                 {
                     var end = Math.Max(Selected.Start + 0.1, SnapValue(t, Selected));
-                    Selected.Duration = end - Selected.Start;
+                    var nd = end - Selected.Start;
+                    // 不能拉过素材本身剩下的长度，否则尾部会冻在最后一帧
+                    var cap = MaterialCap(Selected);
+                    if (cap > 0 && nd > cap) nd = cap;
+                    Selected.Duration = Math.Max(0.1, nd);
                 }
                 Changed?.Invoke();
                 InvalidateVisual();
@@ -326,19 +336,33 @@ namespace Quiddre
             Cursor = Cursors.Arrow;
         }
 
+        /// <summary>素材还允许拖多长；图片和文字不限，返回 0 表示不限制。</summary>
+        double MaterialCap(Clip c)
+        {
+            if (c == null || c.Kind == ClipKind.Image || c.Kind == ClipKind.Text) return 0;
+            var m = Ctx?.FindMaterial(c.MaterialId);
+            if (m == null || m.Duration <= 0) return 0;
+            return Math.Max(0.1, (m.Duration - c.In) / Math.Max(0.1, c.Speed));
+        }
+
         double SnapValue(double t, Clip except)
         {
-            const double tol = 8;
-            var candidates = new List<double> { 0, Playhead, Math.Round(t * 10) / 10 };
+            if (Doc == null) return Math.Max(0, t);
+            const double tolPx = 8;
+            var candidates = new List<double> { 0, Playhead };
             foreach (var track in Doc.Tracks)
                 foreach (var c in track.Clips)
                 {
-                    if (c == except) continue;
+                    if (ReferenceEquals(c, except)) continue;
                     candidates.Add(c.Start); candidates.Add(c.End);
                 }
-            double best = t; double bestDist = tol / Pps;
+            double best = t;
+            double bestDist = tolPx / Math.Max(1, Pps);
             foreach (var c in candidates)
-                if (Math.Abs(c - t) < Math.Abs(best - t) && Math.Abs(c - t) < bestDist) best = c;
+            {
+                var d = Math.Abs(c - t);
+                if (d < bestDist) { bestDist = d; best = c; }
+            }
             return Math.Max(0, best);
         }
 
