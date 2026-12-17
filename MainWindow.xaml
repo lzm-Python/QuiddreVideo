@@ -62,6 +62,7 @@
                     <TextBlock Grid.Row="0" Text="素材库" Foreground="{StaticResource Muted}" FontSize="12" Margin="12,9,0,0"/>
                     <ListBox x:Name="MediaList" Grid.Row="1" Style="{StaticResource DarkList}" Margin="6,0"
                              MouseDoubleClick="OnMediaDoubleClick"
+                             PreviewMouseLeftButtonDown="OnMediaMouseDown"
                              PreviewMouseMove="OnMediaDragStart">
                         <ListBox.ItemContainerStyle>
                             <Style TargetType="ListBoxItem">
@@ -97,7 +98,8 @@
                                     </Border>
                                     <StackPanel Grid.Column="1" Margin="8,0,0,0" VerticalAlignment="Center">
                                         <TextBlock Text="{Binding Name}" Foreground="{StaticResource Fg}" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                                        <TextBlock Text="{Binding Duration, StringFormat={}{0:0.0}s}" Foreground="{StaticResource Muted}" FontSize="10" Margin="0,4,0,0"/>
+                                        <TextBlock Text="{Binding MissingLabel}" Foreground="#E0674F" FontSize="10" Margin="0,3,0,0"/>
+                                        <TextBlock Text="{Binding Duration, StringFormat={}{0:0.0}s}" Foreground="{StaticResource Muted}" FontSize="10" Margin="0,3,0,0"/>
                                     </StackPanel>
                                 </Grid>
                             </DataTemplate>
@@ -133,7 +135,7 @@
                                    FontSize="12" VerticalAlignment="Center" Margin="6,0,0,0"/>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                             <TextBlock Text="音量" Foreground="{StaticResource Muted}" FontSize="11" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <Slider x:Name="VolumeSlider" Width="110" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center"
+                            <Slider x:Name="VolumeSlider" Style="{StaticResource DarkSlider}" Width="110" Minimum="0" Maximum="1" Value="0.8" VerticalAlignment="Center"
                                     ValueChanged="OnVolumeChanged"/>
                         </StackPanel>
                     </DockPanel>
