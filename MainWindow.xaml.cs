@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.Win32;
@@ -21,8 +22,10 @@ namespace Quiddre
         Clip _selected;
         readonly Stack<string> _undo = new Stack<string>();
         System.Windows.Threading.DispatcherTimer _saveTimer;
+        System.Windows.Threading.DispatcherTimer _previewTimer;
         DateTime _lastUndoPush = DateTime.MinValue;
         Point _dragStart;
+        bool _suppressUndo;
 
         public MainWindow()
         {
@@ -37,9 +40,13 @@ namespace Quiddre
             _saveTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1.2) };
             _saveTimer.Tick += (s, a) => { _saveTimer.Stop(); try { _ctx.Save(); } catch { } Status("已保存"); };
 
+            // 改参数时不该每一帧都重新编码预览，攒 260ms 再刷一次
+            _previewTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
+            _previewTimer.Tick += (s, a) => { _previewTimer.Stop(); try { _preview?.Invalidate(); } catch { } };
+
             Timeline.SeekRequested += t => { if (_preview != null) _preview.Seek(t); };
             Timeline.SelectionChanged += c => { _selected = c; BuildProps(c); };
-            Timeline.Changed += () => MarkDirty();
+            Timeline.Changed += () => MarkDirty(false);
             Timeline.MediaDropped += (item, t) => AddClip(item, t);
             Timeline.Status += s => Status(s);
 
@@ -77,6 +84,7 @@ namespace Quiddre
             _selected = null;
             _undo.Clear();
             Timeline.Doc = ctx.Timeline;
+            Timeline.Ctx = ctx;
             Timeline.Selected = null;
             Timeline.Playhead = 0;
             MediaList.ItemsSource = ctx.Materials;
@@ -103,22 +111,36 @@ namespace Quiddre
             Timeline.ZoomFit();
             BuildProps(null);
             UpdateTimelineInfo();
-            Status("项目已载入：" + ctx.Root);
+            var lost = ctx.Materials.Count(m => m.Missing);
+            Status(lost > 0
+                ? $"项目已载入：{ctx.Root}　⚠ {lost} 个素材文件已丢失"
+                : "项目已载入：" + ctx.Root);
             BtnPlay.Content = "播放";
         }
 
-        void RefreshMediaCount() => MediaCount.Text = $"共 {_ctx.Materials.Count} 项";
+        void RefreshMediaCount()
+        {
+            var miss = _ctx.Materials.Count(m => m.Missing);
+            MediaCount.Text = miss > 0
+                ? $"共 {_ctx.Materials.Count} 项 · {miss} 项文件缺失"
+                : $"共 {_ctx.Materials.Count} 项";
+        }
 
         void Status(string msg) => StatusText.Text = msg;
 
-        void MarkDirty()
+        /// <summary>
+        /// 时间线变更后的统一入口。这里绝对不能重建属性面板 ——
+        /// 属性面板里的滑块回调会反过来调 MarkDirty，一重建就是无限递归，界面会跳死。
+        /// </summary>
+        void MarkDirty(bool refreshPreview = true)
         {
             UpdateTimelineInfo();
+            _ctx?.Timeline?.Normalize();
             _saveTimer?.Stop();
             _saveTimer?.Start();
             Timeline.InvalidateVisual();
             PreviewHint.Visibility = _ctx.Timeline.Length > 0.1 ? Visibility.Collapsed : Visibility.Visible;
-            if (_selected != null) BuildProps(_selected);
+            if (refreshPreview) { _previewTimer?.Stop(); _previewTimer?.Start(); }
         }
 
         void UpdateTimelineInfo()
@@ -129,7 +151,7 @@ namespace Quiddre
 
         void PushUndo(bool force = false)
         {
-            if (_ctx == null) return;
+            if (_ctx == null || _suppressUndo) return;
             if (!force && (DateTime.Now - _lastUndoPush).TotalMilliseconds < 600) return;
             _lastUndoPush = DateTime.Now;
             _undo.Push(JsonSerializer.Serialize(_ctx.Timeline));
@@ -142,6 +164,7 @@ namespace Quiddre
             if (_undo.Count == 0) return;
             var json = _undo.Pop();
             var doc = JsonSerializer.Deserialize<TimelineDoc>(json);
+            _suppressUndo = true;
             _ctx.Timeline = doc;
             Timeline.Doc = doc;
             Timeline.Selected = null;
@@ -149,6 +172,7 @@ namespace Quiddre
             BuildProps(null);
             BtnUndo.IsEnabled = _undo.Count > 0;
             MarkDirty();
+            _suppressUndo = false;
             Status("已撤销");
         }
 
@@ -205,7 +229,7 @@ namespace Quiddre
                 foreach (var f in list)
                 {
                     try { _ctx.Import(f); }
-                    catch (Exception ex) { Status("导入失败：" + Path.GetFileName(f)); }
+                    catch (Exception) { Status("导入失败：" + Path.GetFileName(f)); }
                 }
             }
             finally { Mouse.OverrideCursor = null; }
@@ -213,6 +237,11 @@ namespace Quiddre
             MediaList.ItemsSource = _ctx.Materials;
             RefreshMediaCount();
             Status($"已导入 {list.Count} 个素材");
+        }
+
+        void OnMediaMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            _dragStart = e.GetPosition(this);
         }
 
         void OnMediaDragStart(object sender, MouseEventArgs e)
@@ -228,16 +257,15 @@ namespace Quiddre
         void OnMediaDoubleClick(object sender, MouseButtonEventArgs e)
         {
             if (MediaList.SelectedItem is not MediaItem item) return;
-            var end = 0.0;
-            var track = item.Kind == ClipKind.Audio
-                ? _ctx.Timeline.Tracks.First(t => t.Type == TrackType.Audio)
-                : _ctx.Timeline.Tracks.First(t => t.Type == TrackType.Video);
-            if (item.Kind != ClipKind.Audio)
-            {
-                track = _ctx.Timeline.Tracks.Where(t => t.Type == TrackType.Video).OrderBy(t => t.Length).First();
-            }
-            end = track.Length;
-            AddClip(item, end);
+            Track track;
+            if (item.Kind == ClipKind.Audio)
+                track = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Audio)
+                        ?? _ctx.Timeline.Tracks.LastOrDefault();
+            else
+                track = _ctx.Timeline.Tracks.Where(t => t.Type == TrackType.Video).OrderBy(t => t.Length).FirstOrDefault()
+                        ?? _ctx.Timeline.Tracks.LastOrDefault();
+            if (track == null) return;
+            AddClip(item, track.Length);
         }
 
         void AddClip(MediaItem item, double at)
@@ -247,12 +275,19 @@ namespace Quiddre
             Track track;
             if (item.Kind == ClipKind.Audio)
                 track = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Audio) ?? _ctx.Timeline.Tracks.Last();
+            else if (item.Kind == ClipKind.Text)
+                track = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Text) ?? _ctx.Timeline.Tracks.Last();
             else
             {
                 var vids = _ctx.Timeline.Tracks.Where(t => t.Type == TrackType.Video).ToList();
-                var free = vids.FirstOrDefault(t => !t.Clips.Any(c => at > c.Start - 0.05 && at < c.End - 0.05));
-                track = free ?? vids.Last();
+                // 找一条该位置没被占用的视频轨，都占用了就退到最上层那条
+                track = vids.FirstOrDefault(t => !Overlaps(t, at, Math.Max(0.2,
+                            item.Kind == ClipKind.Image ? 5 : item.Duration)))
+                        ?? vids.LastOrDefault()
+                        ?? _ctx.Timeline.Tracks.Last();
             }
+            if (track == null) return;
+
             var clip = new Clip
             {
                 MaterialId = item.Id,
@@ -261,14 +296,10 @@ namespace Quiddre
                 Start = Math.Max(0, at),
                 In = 0,
                 Duration = item.Kind == ClipKind.Image ? 5 : Math.Max(0.2, item.Duration),
-                Speed = 1
+                Speed = 1,
+                Text = item.Kind == ClipKind.Text ? new TextSpec { Content = item.Name } : null
             };
-            var before = track.Clips.LastOrDefault(c => c.Start <= clip.Start);
-            if (before != null)
-            {
-                // 避免重叠，直接顺延
-                if (clip.Start < before.End) clip.Start = before.End;
-            }
+            ResolveOverlap(track, clip);
             track.Clips.Add(clip);
             track.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
             Timeline.Selected = clip;
@@ -276,6 +307,26 @@ namespace Quiddre
             BuildProps(clip);
             MarkDirty();
             Status("已加入时间线：" + item.Name);
+        }
+
+        static bool Overlaps(Track t, double start, double dur)
+        {
+            var end = start + Math.Max(0.05, dur);
+            return t.Clips.Any(c => start < c.End - 0.001 && end > c.Start + 0.001);
+        }
+
+        /// <summary>把片段顺延到一个不重叠的位置。原来只跟"前一个"比，中间有空洞时会叠上去。</summary>
+        static void ResolveOverlap(Track track, Clip clip)
+        {
+            for (int guard = 0; guard < 500; guard++)
+            {
+                var hit = track.Clips
+                    .Where(c => clip.Start < c.End - 0.001 && clip.Start + clip.Duration > c.Start + 0.001)
+                    .OrderBy(c => c.Start)
+                    .FirstOrDefault();
+                if (hit == null) return;
+                clip.Start = hit.End;
+            }
         }
 
         // ---------- 播放 ----------
@@ -295,6 +346,10 @@ namespace Quiddre
 
         void OnKeyDown(object sender, KeyEventArgs e)
         {
+            // 焦点在输入框里时，空格、Delete、方向键都必须留给文本框，
+            // 否则打字时会误删片段、误触发播放。
+            if (Keyboard.FocusedElement is TextBoxBase) return;
+
             if (e.Key == Key.Space) { OnPlayPause(null, null); e.Handled = true; }
             else if (e.Key == Key.Delete) { DeleteSelected(); e.Handled = true; }
             else if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { SplitSelected(); e.Handled = true; }
@@ -318,6 +373,7 @@ namespace Quiddre
             if (t <= _selected.Start + 0.05 || t >= _selected.End - 0.05) { Status("播放头需在片段内部"); return; }
             PushUndo(true);
             var track = _ctx.Timeline.FindTrackOf(_selected);
+            if (track == null) return;
             var clip = _selected;
             var right = clip.Clone();
             right.Start = t;
@@ -356,18 +412,19 @@ namespace Quiddre
             if (c == null)
             {
                 PropPanel.Children.Add(Hint("在时间线上选中片段后可调整参数。"));
-                PropPanel.Children.Add(Hint("提示：视频轨道从下往上叠加，文字在最上层。"));
+                PropPanel.Children.Add(Hint("拖片段两端可裁剪；双击素材直接落到时间线；空格播放。"));
                 return;
             }
             PropPanel.Children.Add(Header(c.Kind == ClipKind.Text ? "文字片段" : c.Kind == ClipKind.Audio ? "音频片段" : "画面片段"));
 
             if (c.Kind == ClipKind.Text)
             {
+                var spec = c.TextOr();
                 PropPanel.Children.Add(LabelBox("内容"));
                 var tb = new TextBox
                 {
                     Style = (Style)FindResource("DarkText"),
-                    Text = c.Text?.Content ?? "",
+                    Text = spec.Content ?? "",
                     AcceptsReturn = true,
                     Height = 76,
                     TextWrapping = TextWrapping.Wrap,
@@ -375,19 +432,32 @@ namespace Quiddre
                 };
                 tb.TextChanged += (s, e) =>
                 {
-                    if (_selected == null) return;
+                    var sel = _selected;
+                    if (sel == null) return;
                     PushUndo();
-                    _selected.Text ??= new TextSpec();
-                    _selected.Text.Content = tb.Text;
+                    sel.TextOr().Content = tb.Text;
                     MarkDirty();
                 };
                 PropPanel.Children.Add(tb);
-                PropPanel.Children.Add(SliderRow("字号", 16, 140, c.Text?.FontSize ?? 56, v => { c.Text.FontSize = v; }, "0"));
-                PropPanel.Children.Add(SliderRow("纵向位置", -400, 460, c.Text?.Y ?? 380, v => { c.Text.Y = v; }, "0"));
-                PropPanel.Children.Add(TextBoxRow("颜色 (#RRGGBB)", c.Text?.Color ?? "#FFFFFF", v =>
+                PropPanel.Children.Add(SliderRow("字号", 16, 160, spec.FontSize, v => spec.FontSize = v, "0"));
+                PropPanel.Children.Add(SliderRow("纵向位置", -460, 460, spec.Y, v => spec.Y = v, "0"));
+                PropPanel.Children.Add(SliderRow("横向位置", -800, 800, spec.X, v => spec.X = v, "0"));
+                PropPanel.Children.Add(TextBoxRow("颜色 (#RRGGBB)", spec.Color ?? "#FFFFFF", v =>
                 {
-                    if (v.StartsWith("#")) c.Text.Color = v;
+                    if (v.StartsWith("#")) spec.Color = v;
                 }));
+                PropPanel.Children.Add(Header("描边与底色"));
+                PropPanel.Children.Add(SliderRow("描边粗细", 0, 8, spec.Border, v => spec.Border = v, "0.0"));
+                PropPanel.Children.Add(TextBoxRow("描边颜色", spec.BorderColor ?? "#000000", v =>
+                {
+                    if (v.StartsWith("#")) spec.BorderColor = v;
+                }));
+                PropPanel.Children.Add(TextBoxRow("底色（留空不加）", spec.BgColor ?? "", v =>
+                {
+                    spec.BgColor = v.StartsWith("#") ? v : "";
+                }));
+                PropPanel.Children.Add(CheckRow("加阴影", spec.Shadow, v => spec.Shadow = v));
+                PropPanel.Children.Add(CheckRow("加粗（用描边模拟）", spec.Bold, v => spec.Bold = v));
             }
             else
             {
@@ -395,51 +465,89 @@ namespace Quiddre
                 { if (double.TryParse(v, out var n)) { c.Start = Math.Max(0, n); } }, true));
                 PropPanel.Children.Add(TextBoxRow("时长 (秒)", c.Duration.ToString("0.00"), v =>
                 { if (double.TryParse(v, out var n)) { c.Duration = Math.Max(0.1, n); } }, true));
+
                 if (c.Kind != ClipKind.Audio)
                 {
+                    PropPanel.Children.Add(Header("画面"));
                     PropPanel.Children.Add(SliderRow("缩放", 0.1, 3, c.Scale, v => c.Scale = v, "0.00"));
                     PropPanel.Children.Add(SliderRow("不透明度", 0, 1, c.Opacity, v => c.Opacity = v, "0.00"));
-                    PropPanel.Children.Add(TextBoxRow("X 偏移", c.X.ToString("0"), v => { if (double.TryParse(v, out var n)) c.X = n; }));
-                    PropPanel.Children.Add(TextBoxRow("Y 偏移", c.Y.ToString("0"), v => { if (double.TryParse(v, out var n)) c.Y = n; }));
+                    PropPanel.Children.Add(SliderRow("横向偏移", -960, 960, c.X, v => c.X = v, "0"));
+                    PropPanel.Children.Add(SliderRow("纵向偏移", -540, 540, c.Y, v => c.Y = v, "0"));
                     PropPanel.Children.Add(SliderRow("旋转", -180, 180, c.Rotation, v => c.Rotation = v, "0"));
                 }
-                if (c.Kind != ClipKind.Image)
-                    PropPanel.Children.Add(SliderRow("音量", 0, 2, c.Volume, v => c.Volume = v, "0.00"));
-                if (c.Kind != ClipKind.Text)
-                    PropPanel.Children.Add(SliderRow("变速", 0.25, 4, c.Speed, v => c.Speed = v, "0.00"));
-                if (c.Kind != ClipKind.Audio)
+
+                if (c.Kind == ClipKind.Video || c.Kind == ClipKind.Image)
                 {
+                    PropPanel.Children.Add(Header("滤镜"));
+                    var presetBox = new ComboBox { Style = (Style)FindResource("DarkCombo"), Margin = new Thickness(0, 0, 0, 6) };
+                    foreach (var name in new[] { "原片", "清晰", "暖阳", "冷调", "电影", "黑白", "复古", "鲜亮", "褪色" })
+                        presetBox.Items.Add(name);
+                    presetBox.SelectedIndex = (int)c.ColorOr().Preset;
+                    presetBox.SelectionChanged += (s, e) =>
+                    {
+                        if (_selected == null) return;
+                        PushUndo(true);
+                        _selected.ColorOr().Preset = (ColorPreset)Math.Max(0, presetBox.SelectedIndex);
+                        MarkDirty();
+                    };
+                    PropPanel.Children.Add(presetBox);
+
+                    var col = c.ColorOr();
+                    PropPanel.Children.Add(Header("调色"));
+                    PropPanel.Children.Add(SliderRow("亮度", -1, 1, col.Brightness, v => col.Brightness = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("对比度", 0.3, 2, col.Contrast, v => col.Contrast = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("饱和度", 0, 2.5, col.Saturation, v => col.Saturation = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("色温", -1, 1, col.Temperature, v => col.Temperature = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("高光", -1, 1, col.Highlight, v => col.Highlight = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("阴影", -1, 1, col.Shadow, v => col.Shadow = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("锐化", 0, 1, col.Sharpen, v => col.Sharpen = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("暗角", 0, 1, col.Vignette, v => col.Vignette = v, "0.00"));
+                }
+
+                if (c.Kind == ClipKind.Video || c.Kind == ClipKind.Image)
+                {
+                    PropPanel.Children.Add(Header("转场（片段入场）"));
+                    var tr = c.TransitionOr();
+                    var combo = new ComboBox { Style = (Style)FindResource("DarkCombo"), Margin = new Thickness(0, 0, 0, 6) };
+                    foreach (var name in new[] { "无", "叠化", "向左滑入", "向上滑入", "向下滑入" })
+                        combo.Items.Add(name);
+                    combo.SelectedIndex = Math.Max(0, Math.Min(4, (int)tr.Type));
+                    combo.SelectionChanged += (s, e) =>
+                    {
+                        if (_selected == null) return;
+                        PushUndo(true);
+                        _selected.TransitionOr().Type = (TransitionType)Math.Max(0, Math.Min(4, combo.SelectedIndex));
+                        MarkDirty();
+                    };
+                    PropPanel.Children.Add(combo);
+                    PropPanel.Children.Add(SliderRow("转场时长", 0, 2, tr.Duration, v => tr.Duration = v, "0.0"));
+                }
+
+                if (c.Kind == ClipKind.Video || c.Kind == ClipKind.Audio)
+                {
+                    PropPanel.Children.Add(Header("音频"));
+                    PropPanel.Children.Add(SliderRow("音量", 0, 2, c.Volume, v => c.Volume = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("变声", -1, 1, c.Pitch, v => c.Pitch = v, "0.00"));
+                    PropPanel.Children.Add(CheckRow("降噪", c.Denoise, v => c.Denoise = v));
                     PropPanel.Children.Add(SliderRow("淡入 (秒)", 0, 3, c.FadeIn, v => c.FadeIn = v, "0.0"));
                     PropPanel.Children.Add(SliderRow("淡出 (秒)", 0, 3, c.FadeOut, v => c.FadeOut = v, "0.0"));
                 }
-            }
 
-            if (c.Kind == ClipKind.Video || c.Kind == ClipKind.Image)
-            {
-                PropPanel.Children.Add(Header("调色"));
-                PropPanel.Children.Add(SliderRow("亮度", -1, 1, c.Color.Brightness, v => c.Color.Brightness = v, "0.00"));
-                PropPanel.Children.Add(SliderRow("对比度", 0.3, 2, c.Color.Contrast, v => c.Color.Contrast = v, "0.00"));
-                PropPanel.Children.Add(SliderRow("饱和度", 0, 2.5, c.Color.Saturation, v => c.Color.Saturation = v, "0.00"));
-                PropPanel.Children.Add(SliderRow("色温", -1, 1, c.Color.Temperature, v => c.Color.Temperature = v, "0.00"));
-            }
-
-            if (c.Kind != ClipKind.Audio && c.Kind != ClipKind.Text)
-            {
-                PropPanel.Children.Add(Header("转场"));
-                var combo = new ComboBox { Style = (Style)FindResource("DarkCombo"), Margin = new Thickness(0, 0, 0, 6) };
-                combo.Items.Add("无");
-                combo.Items.Add("叠化");
-                combo.SelectedIndex = c.Transition?.Type == TransitionType.Dissolve ? 1 : 0;
-                combo.SelectionChanged += (s, e) =>
+                if (c.Kind == ClipKind.Video)
                 {
-                    if (_selected == null) return;
-                    PushUndo(true);
-                    _selected.Transition ??= new TransitionSpec();
-                    _selected.Transition.Type = combo.SelectedIndex == 1 ? TransitionType.Dissolve : TransitionType.None;
-                    MarkDirty();
-                };
-                PropPanel.Children.Add(combo);
-                PropPanel.Children.Add(SliderRow("叠化时长", 0, 2, c.Transition?.Duration ?? 0.5, v => { c.Transition ??= new TransitionSpec(); c.Transition.Duration = v; }, "0.0"));
+                    PropPanel.Children.Add(SliderRow("变速", 0.25, 4, c.Speed, v => c.Speed = v, "0.00"));
+                    PropPanel.Children.Add(Header("去水印"));
+                    var dl = c.Delogo ??= new DelogoSpec();
+                    PropPanel.Children.Add(CheckRow("启用", dl.Enabled, v => dl.Enabled = v));
+                    PropPanel.Children.Add(SliderRow("左边距", 0, 1, dl.X, v => dl.X = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("上边距", 0, 1, dl.Y, v => dl.Y = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("宽度", 0.01, 1, Math.Max(0.01, dl.W), v => dl.W = v, "0.00"));
+                    PropPanel.Children.Add(SliderRow("高度", 0.01, 1, Math.Max(0.01, dl.H), v => dl.H = v, "0.00"));
+                }
+
+                var mat = _ctx.FindMaterial(c.MaterialId);
+                if (mat != null)
+                    PropPanel.Children.Add(Hint($"素材时长 {mat.Duration:0.0}s，可裁范围 {mat.Duration:0.0}s"));
             }
 
             var del = new Button { Style = (Style)FindResource("ToolBtn"), Content = "删除该片段", Margin = new Thickness(0, 16, 0, 0) };
@@ -475,6 +583,20 @@ namespace Quiddre
             return panel;
         }
 
+        FrameworkElement CheckRow(string label, bool value, Action<bool> apply)
+        {
+            var cb = new CheckBox
+            {
+                Style = (Style)FindResource("DarkCheck"),
+                Content = label,
+                IsChecked = value,
+                Margin = new Thickness(0, 4, 0, 6)
+            };
+            cb.Checked += (s, e) => { PushUndo(true); apply(true); MarkDirty(); };
+            cb.Unchecked += (s, e) => { PushUndo(true); apply(false); MarkDirty(); };
+            return cb;
+        }
+
         FrameworkElement SliderRow(string label, double min, double max, double value, Action<double> apply, string fmt)
         {
             var grid = new Grid { Margin = new Thickness(0, 2, 0, 4) };
@@ -482,22 +604,25 @@ namespace Quiddre
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(44) });
             var lbl = new TextBlock { Text = label, Foreground = (Brush)FindResource("Muted"), FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
-            var slider = new Slider { Minimum = min, Maximum = max, Value = value, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
+            var slider = new Slider
+            {
+                Style = (Style)FindResource("DarkSlider"),
+                Minimum = min, Maximum = max,
+                Value = Math.Max(min, Math.Min(max, value)),
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0)
+            };
             var val = new TextBlock
             {
-                Text = value.ToString(fmt, CultureInfo.InvariantCulture), Foreground = (Brush)FindResource("Fg"),
+                Text = slider.Value.ToString(fmt, CultureInfo.InvariantCulture), Foreground = (Brush)FindResource("Fg"),
                 FontSize = 11, VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Right
             };
-            var guard = false;
             slider.ValueChanged += (s, e) =>
             {
                 val.Text = e.NewValue.ToString(fmt, CultureInfo.InvariantCulture);
-                if (guard) return;
-                guard = true;
                 PushUndo();
                 apply(e.NewValue);
+                // 这里只更新数据和时间线，不重建面板，否则滑块一拖就被销毁重建
                 MarkDirty();
-                guard = false;
             };
             Grid.SetColumn(lbl, 0); Grid.SetColumn(slider, 1); Grid.SetColumn(val, 2);
             grid.Children.Add(lbl); grid.Children.Add(slider); grid.Children.Add(val);
@@ -563,7 +688,12 @@ namespace Quiddre
                 win.Close();
                 if (segs.Count == 0) { Status("没有识别到语音"); return; }
                 PushUndo(true);
-                var textTrack = _ctx.Timeline.Tracks.First(t => t.Type == TrackType.Text);
+                var textTrack = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Text);
+                if (textTrack == null)
+                {
+                    textTrack = new Track { Type = TrackType.Text, Name = "文字" };
+                    _ctx.Timeline.Tracks.Add(textTrack);
+                }
                 var baseOffset = clip.Start - clip.In / Math.Max(0.1, clip.Speed);
                 var created = 0;
                 foreach (var seg in segs)
@@ -628,10 +758,7 @@ namespace Quiddre
             var dlg = new VoiceDialog(voices, AiTools.DefaultVoice()) { Owner = this };
             if (dlg.ShowDialog() != true) return;
             var wav = Path.Combine(_ctx.TmpDir, "tts_" + Guid.NewGuid().ToString("N") + ".wav");
-            try
-            {
-                AiTools.Synthesize(dlg.ResultText, wav, dlg.ResultVoice, dlg.ResultRate);
-            }
+            try { AiTools.Synthesize(dlg.ResultText, wav, dlg.ResultVoice, dlg.ResultRate); }
             catch (Exception ex) { MessageBox.Show(this, "配音失败：" + ex.Message); return; }
             if (!File.Exists(wav)) { MessageBox.Show(this, "配音未生成。"); return; }
             var item = _ctx.Import(wav);
@@ -656,6 +783,7 @@ namespace Quiddre
             if (cuts.Count == 0) { Status("没有检测到静音"); return; }
             PushUndo(true);
             var track = _ctx.Timeline.FindTrackOf(clip);
+            if (track == null) return;
             var keep = new List<(double s, double e)>();
             double cursor = clip.In;
             foreach (var c in cuts.OrderBy(x => x.start))
@@ -680,6 +808,7 @@ namespace Quiddre
             }
             track.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
             _selected = null; Timeline.Selected = null;
+            BuildProps(null);
             MarkDirty();
             Status($"已删除 {cuts.Count} 段停顿");
         }
@@ -696,6 +825,7 @@ namespace Quiddre
             if (points.Count == 0) { Status("没有检测到镜头切换"); return; }
             PushUndo(true);
             var track = _ctx.Timeline.FindTrackOf(clip);
+            if (track == null) return;
             var list = new List<Clip>();
             double srcStart = clip.In;
             double pos = clip.Start;
@@ -714,6 +844,7 @@ namespace Quiddre
             track.Clips.AddRange(list);
             track.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
             _selected = null; Timeline.Selected = null;
+            BuildProps(null);
             MarkDirty();
             Status($"已切分为 {list.Count} 段");
         }
@@ -722,6 +853,18 @@ namespace Quiddre
         void OnExport(object sender, RoutedEventArgs e)
         {
             if (_ctx.Timeline.Length < 0.1) { MessageBox.Show(this, "时间线为空，先放点素材。"); return; }
+
+            var lost = _ctx.Materials.Where(m => m.Missing).ToList();
+            if (lost.Count > 0)
+            {
+                var names = string.Join("\n", lost.Take(6).Select(m => "· " + m.Name));
+                var more = lost.Count > 6 ? $"\n… 还有 {lost.Count - 6} 个" : "";
+                var r = MessageBox.Show(this,
+                    $"有 {lost.Count} 个素材文件找不到：\n\n{names}{more}\n\n用到这些素材的片段会导出成黑屏。要继续吗？",
+                    "素材缺失", MessageBoxButton.YesNo, MessageBoxImage.Warning);
+                if (r != MessageBoxResult.Yes) return;
+            }
+
             var dlg = new ExportDialog(_ctx.Project.Name, _ctx.Timeline.Width, _ctx.Timeline.Height, _ctx.Timeline.Fps) { Owner = this };
             if (dlg.ShowDialog() != true) return;
             _ = RunExport(dlg.OutputPath, dlg.OutWidth, dlg.OutHeight, dlg.OutFps, dlg.Quality);
@@ -731,14 +874,13 @@ namespace Quiddre
         {
             var win = new ProgressWindow("正在导出", true) { Owner = this };
             win.Show();
+            var doc = _ctx.Timeline;
+            var oldFps = doc.Fps;
             try
             {
                 _preview?.Pause();
-                var doc = _ctx.Timeline;
-                var oldFps = doc.Fps;
                 doc.Fps = fps;
                 var plan = GraphBuilder.Build(_ctx, 0, doc.Length, w, h, false, path, _ctx.CacheDir);
-                doc.Fps = oldFps;
                 plan.Args.InsertRange(0, new[] { "-hide_banner" });
                 plan.Args.InsertRange(0, new[] { "-y" });
                 var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, doc.Length, null,
@@ -757,6 +899,7 @@ namespace Quiddre
                 win.Close();
                 MessageBox.Show(this, "导出失败：" + ex.Message);
             }
+            finally { doc.Fps = oldFps; }
         }
 
         // ---------- 设置 ----------
@@ -767,7 +910,7 @@ namespace Quiddre
             Settings.Save();
             Ffmpeg.Init(Settings.Current);
             FfmpegLabel.Text = Ffmpeg.Exe;
-            _preview.Volume = VolumeSlider.Value;
+            if (_preview != null) _preview.Volume = VolumeSlider.Value;
             Status("设置已保存");
         }
     }
