@@ -93,7 +93,7 @@ namespace Quiddre
             ResetTabs();
             Title = "Quiddre Video — " + ctx.Project.Name;
 
-            _preview = new PreviewController(Player, ctx);
+            _preview = new PreviewController(PlayerSurface, ctx);
             _preview.Volume = VolumeSlider.Value;
             _preview.PlayheadChanged += t =>
             {
@@ -109,6 +109,7 @@ namespace Quiddre
                 if (busy) Status(msg ?? "渲染中");
             };
             _preview.Error += m => Status("预览失败：" + m);
+            _preview.Prewarm();
             ctx.CleanCache(Settings.Current.CacheDays);
             Timeline.ZoomFit();
             BuildProps(null);
@@ -1129,6 +1130,93 @@ namespace Quiddre
         }
 
         // ---------- 设置 ----------
+        /// <summary>
+        /// 自动播放测试：加载工程 → 播放 → 连续采样播放头，记录每次卡顿与跳帧。
+        /// 判定标准：两次采样之间真实耗时超过 250ms 就算一次停顿；播放头一次跳超 1 秒算跳帧。
+        /// </summary>
+        public async void RunPlayTest(string projectRoot)
+        {
+            var log = Path.Combine(Path.GetTempPath(), "quiddre_playtest.log");
+            var lines = new List<string>();
+            try
+            {
+                // 等窗口真正显示出来：MediaElement 没有渲染表面时打不开文件
+                try
+                {
+                    WindowState = WindowState.Normal;
+                    Topmost = true;
+                    Left = 40; Top = 40;
+                    Width = 1400; Height = 880;
+                    Activate();
+                }
+                catch { }
+                await Task.Delay(1500);
+                UpdateLayout();
+                lines.Add($"预热前 画面尺寸: {PlayerSurface.ActualWidth:0}x{PlayerSurface.ActualHeight:0}，窗口 {Width:0}x{Height:0}，状态 {WindowState}");
+                LoadProject(ProjectContext.Open(projectRoot));
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                double lastT = -1, lastWall = 0, maxGap = 0, maxJump = 0;
+                int stalls = 0, jumps = 0;
+                var detail = new List<string>();
+
+                _preview.Error += m => { if (detail.Count < 40) detail.Add("预览错误: " + m); };
+                _preview.BusyChanged += (b, m) => { if (b && detail.Count < 40) detail.Add("忙: " + m); };
+
+                _preview.PlayheadChanged += t =>
+                {
+                    double wall = sw.Elapsed.TotalSeconds;
+                    if (lastT >= 0)
+                    {
+                        double dw = wall - lastWall;
+                        double dt = t - lastT;
+                        if (dw > 0.25)
+                        {
+                            stalls++;
+                            if (dw > maxGap) maxGap = dw;
+                            if (detail.Count < 30) detail.Add($"停顿 {dw:0.00}s，播放头 {t:0.00}s（这一格前进 {dt:0.00}s）");
+                        }
+                        else if (dt > 1.0)
+                        {
+                            jumps++;
+                            if (dt > maxJump) maxJump = dt;
+                            if (detail.Count < 30) detail.Add($"跳帧 {dt:0.00}s，跳到 {t:0.00}s");
+                        }
+                    }
+                    lastT = t;
+                    lastWall = wall;
+                };
+
+                _preview.Play();
+                var tmr = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+                tmr.Tick += (s, e) =>
+                {
+                    tmr.Stop();
+                    lines.Add($"时间线总长: {_ctx.Timeline.Length:0.00}s");
+                    lines.Add($"播放到: {_preview.Playhead:0.00}s");
+                    lines.Add($"IsPlaying: {_preview.IsPlaying}");
+                    lines.Add($"状态栏: {StatusText.Text}");
+                    try
+                    {
+                        lines.Add($"画面尺寸: {PlayerSurface.ActualWidth}x{PlayerSurface.ActualHeight}");
+                        lines.Add($"窗口可见: {IsVisible}  窗口状态: {WindowState}");
+                    }
+                    catch (Exception ex2) { lines.Add("Player 状态读取失败: " + ex2.Message); }
+                    lines.Add($"停顿次数: {stalls}，最长停顿 {maxGap:0.00}s");
+                    lines.Add($"跳帧次数: {jumps}，最大跳帧 {maxJump:0.00}s");
+                    lines.Add("--- 明细 ---");
+                    lines.AddRange(detail);
+                    File.WriteAllLines(log, lines);
+                    Close();
+                };
+                tmr.Start();
+            }
+            catch (Exception ex)
+            {
+                File.WriteAllText(log, "测试失败: " + ex);
+                Close();
+            }
+        }
+
         void OnSettings(object sender, RoutedEventArgs e)
         {
             var dlg = new SettingsDialog() { Owner = this };
