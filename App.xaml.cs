@@ -55,6 +55,18 @@ namespace Quiddre
                 Settings.Current.LastProject = args[2];
                 Settings.Save();
             }
+            // 自动播放测试：--playtest:<工程目录>，播放 15 秒后把卡顿情况写进 %TEMP%\quiddre_playtest.log
+            if (args.Length > 1 && args[1].StartsWith("--playtest", StringComparison.OrdinalIgnoreCase))
+            {
+                var proj = args[1].Contains(":")
+                    ? args[1].Substring(args[1].IndexOf(':') + 1)
+                    : (args.Length > 2 ? args[2] : Settings.Current.LastProject);
+                proj = proj?.Trim().Trim('"').TrimEnd('\\');
+                var win = new MainWindow();
+                win.Show();
+                win.Dispatcher.BeginInvoke(new Action(() => win.RunPlayTest(proj)), DispatcherPriority.Background);
+                return;
+            }
             new MainWindow().Show();
         }
 
