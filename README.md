@@ -13,7 +13,7 @@ Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 G
 | 一个草稿一个文件夹 | 一个项目一个 `.qvid` 文件夹 |
 | 草稿内 timeline JSON | `timelines/timeline-01.json` 明文可读 |
 | 分层时间线：主轨/叠加/音频/文字 | 四条默认轨道，逻辑一致 |
-| 实时 GPU 合成 | FFmpeg filter graph，分块代理预览 |
+| 实时 GPU 合成 | FFmpeg filter graph，整条代理渲染后用 MediaPlayer 播放 |
 | 云端 AI（抠像/字幕/配音） | 本地 AI：Whisper 语音转字幕、SAPI 离线配音、静音检测、镜头切分 |
 
 ## 功能
@@ -59,7 +59,7 @@ QuiddreVideo/
 ├─ ProjectStore.cs               .qvid 项目读写、素材导入、设置
 ├─ Ffmpeg.cs                     ffmpeg 调用、探测（解析 -i 文本）、静音/镜头检测
 ├─ GraphBuilder.cs               时间线 → FFmpeg filter graph（预览与导出共用）
-├─ PreviewController.cs          8 秒分块代理预览 + MediaElement 续播 + 缓存
+├─ PreviewController.cs          整条代理渲染 + MediaPlayer 播放 + 缓存
 ├─ TimelineView.cs               自绘多轨时间线
 ├─ AiTools.cs                    Whisper 转写、SAPI 配音、模型下载
 ├─ Dialogs.cs                    导出/设置/配音/进度窗
@@ -173,6 +173,13 @@ QuiddreVideo.exe --selftest
 - 只做了中文界面、中文默认字体（黑体）
 
 ## 更新记录
+
+**1.5.0**
+- 修：播放一会儿就卡住、然后画面突然跳到后面好几秒。原因是预览按 20 秒分段，每段结束都要重新打开一次播放器，而重开一次要等四秒以上，切得越勤卡得越多。现在整条时间线一次渲染成一个代理文件，播放全程不换源，实测 74 秒工程连播 22 秒零停顿零跳帧
+- 换：预览内核从 `MediaElement` 改成 `MediaPlayer` + `VideoDrawing`。`MediaElement` 依赖控件自己的渲染表面，布局没铺开时（实测 `ActualWidth` 为 0）直接打不开文件、黑屏；改成离屏绘制后不再受布局影响
+- 加：打开工程后台静默预渲染整条代理，点播放基本不用等
+- 加：预览代理提升到 720 宽
+- 加：`--playtest:<工程目录>` 命令行自测，自动播放并统计停顿/跳帧，结果写入 `%TEMP%\quiddre_playtest.log`
 
 **1.4.0**
 - 界面按剪映的布局重排：左上角分 媒体 / 音频 / 文字 / 特效 / 转场 / 滤镜 六个标签，点开就是可点即用的面板
