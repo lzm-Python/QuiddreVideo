@@ -8,7 +8,16 @@ namespace Quiddre
 {
     public enum ClipKind { Video, Image, Audio, Text }
 
-    public enum TransitionType { None, Dissolve }
+    /// <summary>转场。这一版用"入场"的方式实现：片段开头 d 秒内完成过渡，
+    /// 不做时间轴重叠，所以不会打乱后面片段的位置。</summary>
+    public enum TransitionType { None = 0, Dissolve = 1, SlideLeft = 2, SlideUp = 3, SlideDown = 4, ZoomIn = 5 }
+
+    /// <summary>滤镜预设。枚举值只往后加，别动已有编号，否则旧工程会串味。</summary>
+    public enum ColorPreset
+    {
+        None = 0, Clear = 1, Warm = 2, Cool = 3, Cinema = 4,
+        Mono = 5, Retro = 6, Vivid = 7, Fade = 8
+    }
 
     public class MediaItem
     {
@@ -22,6 +31,14 @@ namespace Quiddre
         public bool HasVideo { get; set; }
         public bool HasAudio { get; set; }
         public string Thumb { get; set; }
+
+        /// <summary>素材原始文件还在不在。不在的时候界面上要标出来，否则导出黑屏找不到原因。</summary>
+        [JsonIgnore]
+        public bool Missing => !string.IsNullOrWhiteSpace(Path) && !System.IO.File.Exists(Path);
+
+        [JsonIgnore]
+        public string MissingLabel => Missing ? "⚠ 文件缺失" : "";
+
         public ClipKind Kind
         {
             get
@@ -37,13 +54,21 @@ namespace Quiddre
 
     public class ColorSpec
     {
-        public double Brightness { get; set; } = 0;
-        public double Contrast { get; set; } = 1;
-        public double Saturation { get; set; } = 1;
-        public double Temperature { get; set; } = 0;
+        public double Brightness { get; set; } = 0;   // -1 ~ 1
+        public double Contrast { get; set; } = 1;     // 0.3 ~ 2
+        public double Saturation { get; set; } = 1;   // 0 ~ 2.5
+        public double Temperature { get; set; } = 0;  // -1 冷 ~ 1 暖
+        public double Highlight { get; set; } = 0;    // -1 压高光 ~ 1 提亮高光
+        public double Shadow { get; set; } = 0;       // -1 提暗部 ~ 1 压暗部
+        public double Sharpen { get; set; } = 0;      // 0 ~ 1
+        public double Vignette { get; set; } = 0;     // 0 ~ 1
+        public ColorPreset Preset { get; set; } = ColorPreset.None;
 
-        public bool IsDefault => Math.Abs(Brightness) < 0.001 && Math.Abs(Contrast - 1) < 0.001
-            && Math.Abs(Saturation - 1) < 0.001 && Math.Abs(Temperature) < 0.001;
+        public bool IsDefault => Preset == ColorPreset.None
+            && Math.Abs(Brightness) < 0.001 && Math.Abs(Contrast - 1) < 0.001
+            && Math.Abs(Saturation - 1) < 0.001 && Math.Abs(Temperature) < 0.001
+            && Math.Abs(Highlight) < 0.001 && Math.Abs(Shadow) < 0.001
+            && Math.Abs(Sharpen) < 0.001 && Math.Abs(Vignette) < 0.001;
     }
 
     public class TextSpec
@@ -54,6 +79,11 @@ namespace Quiddre
         public double X { get; set; } = 0;
         public double Y { get; set; } = 380;
         public bool Shadow { get; set; } = true;
+        public double Border { get; set; } = 0;          // 描边宽度，0 表示不描边
+        public string BorderColor { get; set; } = "#000000";
+        public string BgColor { get; set; } = "";        // 空表示不加底色条
+        public double BgPad { get; set; } = 10;
+        public bool Bold { get; set; }
     }
 
     public class TransitionSpec
@@ -94,6 +124,8 @@ namespace Quiddre
         public double Rotation { get; set; }
         public double FadeIn { get; set; }
         public double FadeOut { get; set; }
+        public bool Denoise { get; set; }
+        public double Pitch { get; set; } = 0;   // -1 低沉 ~ 1 尖细，0 原声
         public TransitionSpec Transition { get; set; } = new TransitionSpec();
         public ColorSpec Color { get; set; } = new ColorSpec();
         public TextSpec Text { get; set; }
@@ -103,14 +135,31 @@ namespace Quiddre
 
         [JsonIgnore] public double End => Start + Duration;
         [JsonIgnore] public bool HasVisual => Kind == ClipKind.Video || Kind == ClipKind.Image || Kind == ClipKind.Text;
+
+        /// <summary>老工程反序列化后 Color/Transition 可能是 null，所有读写都走这里。</summary>
+        public ColorSpec ColorOr() => Color ??= new ColorSpec();
+        public TransitionSpec TransitionOr() => Transition ??= new TransitionSpec();
+        public TextSpec TextOr() => Text ??= new TextSpec();
+
         public Clip Clone() => new Clip
         {
             Id = Guid.NewGuid().ToString("N"), MaterialId = MaterialId, Kind = Kind, Name = Name,
             Start = Start, In = In, Duration = Duration, Speed = Speed, Volume = Volume, Muted = Muted,
             Opacity = Opacity, X = X, Y = Y, Scale = Scale, Rotation = Rotation, FadeIn = FadeIn, FadeOut = FadeOut,
+            Denoise = Denoise, Pitch = Pitch,
             Transition = new TransitionSpec { Type = Transition.Type, Duration = Transition.Duration },
-            Color = new ColorSpec { Brightness = Color.Brightness, Contrast = Color.Contrast, Saturation = Color.Saturation, Temperature = Color.Temperature },
-            Text = Text == null ? null : new TextSpec { Content = Text.Content, FontSize = Text.FontSize, Color = Text.Color, X = Text.X, Y = Text.Y, Shadow = Text.Shadow },
+            Color = new ColorSpec
+            {
+                Brightness = Color.Brightness, Contrast = Color.Contrast, Saturation = Color.Saturation,
+                Temperature = Color.Temperature, Highlight = Color.Highlight, Shadow = Color.Shadow,
+                Sharpen = Color.Sharpen, Vignette = Color.Vignette, Preset = Color.Preset
+            },
+            Text = Text == null ? null : new TextSpec
+            {
+                Content = Text.Content, FontSize = Text.FontSize, Color = Text.Color, X = Text.X, Y = Text.Y,
+                Shadow = Text.Shadow, Border = Text.Border, BorderColor = Text.BorderColor,
+                BgColor = Text.BgColor, BgPad = Text.BgPad, Bold = Text.Bold
+            },
             Delogo = Delogo == null ? null : new DelogoSpec { Enabled = Delogo.Enabled, X = Delogo.X, Y = Delogo.Y, W = Delogo.W, H = Delogo.H }
         };
     }
@@ -156,6 +205,12 @@ namespace Quiddre
         }
 
         public Track FindTrackOf(Clip clip) => Tracks.FirstOrDefault(t => t.Clips.Contains(clip));
+
+        /// <summary>把片段按起点重新排一遍，属性面板改数值后调用，防止时间线渲染顺序错乱。</summary>
+        public void Normalize()
+        {
+            foreach (var t in Tracks) t.Clips.Sort((a, b) => a.Start.CompareTo(b.Start));
+        }
     }
 
     public class ProjectDoc
