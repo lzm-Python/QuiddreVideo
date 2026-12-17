@@ -124,11 +124,11 @@
                             </ListBox.ItemTemplate>
                         </ListBox>
 
-                        <ListBox x:Name="PresetList" Style="{StaticResource DarkList}" Margin="6,0" Visibility="Collapsed"
-                                 MouseLeftButtonUp="OnPresetClick">
+                        <ListBox x:Name="PresetList" Style="{StaticResource DarkList}" Margin="6,0" Visibility="Collapsed">
                             <ListBox.ItemContainerStyle>
                                 <Style TargetType="ListBoxItem">
                                     <Setter Property="Background" Value="Transparent"/>
+                                    <EventSetter Event="PreviewMouseLeftButtonUp" Handler="OnPresetItemClick"/>
                                     <Setter Property="Template">
                                         <Setter.Value>
                                             <ControlTemplate TargetType="ListBoxItem">
