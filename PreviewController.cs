@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -6,206 +7,279 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Shapes;
 using System.Windows.Threading;
+using Path = System.IO.Path;
 
 namespace Quiddre
 {
     /// <summary>
-    /// 预览用的是"分段预渲染 + MediaElement 播放"，不是实时解码整条时间线。
-    /// 每 8 秒一段，段文件按时间线哈希缓存，改参数只让缓存失效、不会重算别的段。
+    /// 预览播放器（1.5.0 重写）。
+    ///
+    /// 两个根本改动：
+    /// 1. 用 MediaPlayer + VideoDrawing、画到 DrawingBrush 上，不再用 MediaElement。
+    ///    MediaElement 依赖控件自身的渲染表面，布局没铺开时打不开文件，
+    ///    实测在这台机器上经常 ActualWidth=0 从而整段预览黑屏/卡死。
+    ///    MediaPlayer 不依赖控件，只有"源 + 绘制"两件事，稳定得多。
+    /// 2. 整条时间线一次渲染成一个代理文件，播放期间绝不换源。
+    ///    以前每 20 秒要重开一次文件，每次打开都要好几秒，表现就是"播一会儿卡住然后跳到后面"。
     /// </summary>
     public class PreviewController
     {
-        readonly MediaElement _player;
+        readonly MediaPlayer _mp = new MediaPlayer();
+        readonly VideoDrawing _vd = new VideoDrawing();
+        readonly DrawingBrush _brush;
         readonly ProjectContext _ctx;
+
         public double Playhead { get; private set; }
         public bool IsPlaying { get; private set; }
 
-        const double ChunkSeconds = 8;
-        double _chunkStart;
-        double _chunkDur;
-        string _chunkFile;
-        string _loadedFile;          // 当前 MediaElement 里真正装着哪个文件，用来避免重复设 Source
-        CancellationTokenSource _renderCts;
-        int _renderSeq;
+        public double Volume
+        {
+            get => _mp.Volume;
+            set => _mp.Volume = Math.Max(0, Math.Min(1, value));
+        }
+
+        static readonly SemaphoreSlim FfGate = new SemaphoreSlim(1, 1);
+        readonly SemaphoreSlim _loadGate = new SemaphoreSlim(1, 1);
+
+        string _loadedFile;
+        bool _opened;
+        int _seq;
         readonly DispatcherTimer _timer;
 
         public event Action<double> PlayheadChanged;
         public event Action<bool, string> BusyChanged;
         public event Action<string> Error;
 
-        public PreviewController(MediaElement player, ProjectContext ctx)
+        /// <summary>超过这个长度的工程不再一次性渲染，避免等太久。</summary>
+        const double MaxFullSeconds = 900;
+
+        public PreviewController(Rectangle surface, ProjectContext ctx)
         {
-            _player = player;
             _ctx = ctx;
-            _player.LoadedBehavior = MediaState.Manual;
-            _player.UnloadedBehavior = MediaState.Manual;
-            _player.ScrubbingEnabled = true;
-            _player.MediaEnded += OnEnded;
-            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(60) };
-            _timer.Tick += (s, e) =>
+            _mp.ScrubbingEnabled = true;
+            _mp.Volume = 1;
+            _vd.Player = _mp;
+            var (w0, h0) = ProxySize();
+            _vd.Rect = new Rect(0, 0, w0, h0);
+            _brush = new DrawingBrush(_vd)
             {
-                if (!IsPlaying) return;
-                double t;
-                try { t = _chunkStart + _player.Position.TotalSeconds; } catch { return; }
-                // 播放到段落尾部就切下一段；等 MediaEnded 会有一帧黑屏
-                if (t >= _chunkStart + _chunkDur - 0.08 && _chunkStart + _chunkDur < _ctx.Timeline.Length - 0.05)
-                {
-                    Playhead = _chunkStart + _chunkDur;
-                    PlayheadChanged?.Invoke(Playhead);
-                    _ = PlayFromCurrent();
-                    return;
-                }
-                Playhead = t;
-                PlayheadChanged?.Invoke(t);
+                Stretch = Stretch.Uniform,
+                ViewboxUnits = BrushMappingMode.Absolute,
+                Viewbox = new Rect(0, 0, w0, h0),
+                AlignmentX = AlignmentX.Center,
+                AlignmentY = AlignmentY.Center
             };
+            if (surface != null) surface.Fill = _brush;
+            _mp.MediaEnded += OnEnded;
+            _timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(40) };
+            _timer.Tick += OnTick;
             _timer.Start();
         }
 
-        public double Volume { get => _player.Volume; set => _player.Volume = value; }
-
-        void OnEnded(object sender, RoutedEventArgs e)
+        (int w, int h) ProxySize()
         {
-            if (!IsPlaying) return;
-            var next = _chunkStart + _chunkDur;
-            if (next >= _ctx.Timeline.Length - 0.05)
-            {
-                IsPlaying = false;
-                Playhead = _ctx.Timeline.Length;
-                PlayheadChanged?.Invoke(Playhead);
-                return;
-            }
-            Playhead = next;
-            _ = PlayFromCurrent();
+            var w = 720;
+            var h = (int)Math.Round(w * (double)_ctx.Timeline.Height / Math.Max(1, _ctx.Timeline.Width));
+            if (h % 2 == 1) h++;
+            if (h < 2) h = 2;
+            return (w, h);
         }
 
-        public void Toggle() { if (IsPlaying) Pause(); else Play(); }
-
-        public void Play()
+        void OnTick(object sender, EventArgs e)
         {
-            if (_ctx.Timeline.Length < 0.05) return;
-            if (Playhead >= _ctx.Timeline.Length - 0.02) Playhead = 0;
+            if (!IsPlaying) return;
+            double t;
+            try { t = _mp.Position.TotalSeconds; } catch { return; }
+            if (Math.Abs(t - Playhead) < 0.004) return;
+            Playhead = t;
+            PlayheadChanged?.Invoke(t);
+        }
+
+        void OnEnded(object sender, EventArgs e)
+        {
+            IsPlaying = false;
+            Playhead = Math.Max(0, _ctx.Timeline.Length);
+            PlayheadChanged?.Invoke(Playhead);
+        }
+
+        string Key()
+        {
+            var (w, h) = ProxySize();
+            var src = JsonSerializer.Serialize(_ctx.Timeline) + $"|{w}x{h}|full|v2";
+            return Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(src))).Substring(0, 16) + "_" + w + "x" + h;
+        }
+
+        string FullFile() => Path.Combine(_ctx.PreviewDir, Key() + ".mp4");
+
+        async Task<string> EnsureFull(bool quiet, CancellationToken token)
+        {
+            var len = _ctx.Timeline.Length;
+            if (len < 0.05) return null;
+            if (len > MaxFullSeconds) len = MaxFullSeconds;
+
+            var file = FullFile();
+            if (File.Exists(file) && new FileInfo(file).Length > 1024) return file;
+
+            await FfGate.WaitAsync(token);
+            try
+            {
+                if (File.Exists(file) && new FileInfo(file).Length > 1024) return file;
+                if (token.IsCancellationRequested) return null;
+
+                var (w, h) = ProxySize();
+                if (!quiet) BusyChanged?.Invoke(true, $"正在生成预览（{len:0} 秒）…");
+                try
+                {
+                    Directory.CreateDirectory(_ctx.PreviewDir);
+                    Directory.CreateDirectory(_ctx.TmpDir);
+                    var tmp = Path.Combine(_ctx.TmpDir, Path.GetFileNameWithoutExtension(file) + "_" + Guid.NewGuid().ToString("N").Substring(0, 6) + ".mp4");
+                    var plan = GraphBuilder.Build(_ctx, 0, len, w, h, true, tmp, _ctx.CacheDir);
+                    var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, len, null, null, token);
+                    if (token.IsCancellationRequested) { TryDelete(tmp); return null; }
+                    if (rc != 0 || !File.Exists(tmp)) { Error?.Invoke("预览渲染失败（ffmpeg 退出码 " + rc + "）"); TryDelete(tmp); return null; }
+                    if (File.Exists(file)) TryDelete(file);
+                    try { File.Move(tmp, file); }
+                    catch { TryDelete(tmp); if (!File.Exists(file)) return null; }
+                    return file;
+                }
+                catch (OperationCanceledException) { return null; }
+                catch (Exception ex) { Error?.Invoke(ex.Message); return null; }
+                finally { if (!quiet) BusyChanged?.Invoke(false, null); }
+            }
+            finally { FfGate.Release(); }
+        }
+
+        /// <summary>等播放器真正就绪。不看 MediaOpened 事件（这台机器上它根本不来），只看时长有没有出来。</summary>
+        async Task<bool> WaitReady(int timeoutMs)
+        {
+            var sw = Stopwatch.StartNew();
+            while (sw.ElapsedMilliseconds < timeoutMs)
+            {
+                try
+                {
+                    if (_mp.NaturalDuration.HasTimeSpan && _mp.NaturalDuration.TimeSpan.TotalSeconds > 0.05) return true;
+                }
+                catch { }
+                await Task.Delay(40);
+            }
+            return false;
+        }
+
+        async Task<bool> OpenAndPosition(string path, double offset, bool play)
+        {
+            if (path == null) return false;
+            await _loadGate.WaitAsync();
+            try
+            {
+                if (!string.Equals(_loadedFile, path, StringComparison.OrdinalIgnoreCase) || !_opened)
+                {
+                    _opened = false;
+                    _loadedFile = path;
+                    var (w, h) = ProxySize();
+                    _vd.Rect = new Rect(0, 0, w, h);
+                    _brush.Viewbox = new Rect(0, 0, w, h);
+                    try { _mp.Open(new Uri(path)); }
+                    catch (Exception ex) { _loadedFile = null; Error?.Invoke(ex.Message); return false; }
+
+                    if (!await WaitReady(8000))
+                    {
+                        _loadedFile = null;
+                        Error?.Invoke("预览加载超时");
+                        return false;
+                    }
+                    _opened = true;
+                }
+                try
+                {
+                    var total = _mp.NaturalDuration.HasTimeSpan ? _mp.NaturalDuration.TimeSpan.TotalSeconds : 0;
+                    var max = total > 0.1 ? Math.Max(0, total - 0.05) : offset;
+                    _mp.Position = TimeSpan.FromSeconds(Math.Max(0, Math.Min(offset, max)));
+                }
+                catch { }
+                if (play) { try { _mp.Play(); } catch { } }
+                else { try { _mp.Pause(); } catch { } }
+                return true;
+            }
+            finally { _loadGate.Release(); }
+        }
+
+        public void Toggle()
+        {
+            if (IsPlaying) Pause(); else _ = Play();
+        }
+
+        public async Task Play()
+        {
+            var my = ++_seq;
+            var path = await EnsureFull(false, CancellationToken.None);
+            if (my != _seq) return;
+            if (path == null) return;
+            if (!await OpenAndPosition(path, Playhead, true)) return;
+            if (my != _seq) return;
             IsPlaying = true;
-            _ = PlayFromCurrent();
+            PlayheadChanged?.Invoke(Playhead);
         }
 
         public void Pause()
         {
             IsPlaying = false;
-            try { _player.Pause(); } catch { }
+            try { _mp.Pause(); } catch { }
+        }
+
+        public void Stop()
+        {
+            IsPlaying = false;
+            Playhead = 0;
+            try { _mp.Pause(); _mp.Position = TimeSpan.Zero; } catch { }
+            PlayheadChanged?.Invoke(0);
         }
 
         public void Seek(double t)
         {
-            Playhead = Math.Max(0, Math.Min(t, _ctx.Timeline.Length));
-            PlayheadChanged?.Invoke(Playhead);
-            if (IsPlaying) { _ = PlayFromCurrent(); return; }
-            _ = ShowPausedFrame();
+            var len = _ctx.Timeline.Length;
+            t = Math.Max(0, Math.Min(t, len <= 0 ? 0 : len - 0.03));
+            Playhead = t;
+            PlayheadChanged?.Invoke(t);
+            _ = SeekAsync(t);
         }
 
-        async Task ShowPausedFrame()
+        async Task SeekAsync(double t)
         {
-            var seq = ++_renderSeq;
-            try
-            {
-                var idx = (int)Math.Floor(Playhead / ChunkSeconds);
-                _chunkStart = idx * ChunkSeconds;
-                _chunkDur = Math.Min(ChunkSeconds, Math.Max(0.2, _ctx.Timeline.Length - _chunkStart));
-                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur);
-                if (path == null || seq != _renderSeq) return;
-                await LoadAndPosition(path, Playhead - _chunkStart, false);
-            }
-            catch { }
+            var my = ++_seq;
+            var path = await EnsureFull(false, CancellationToken.None);
+            if (my != _seq) return;
+            if (path == null) return;
+            var keepPlaying = IsPlaying;
+            if (!await OpenAndPosition(path, t, keepPlaying)) return;
         }
 
-        async Task PlayFromCurrent()
-        {
-            var seq = ++_renderSeq;
-            try
-            {
-                var idx = (int)Math.Floor(Playhead / ChunkSeconds);
-                _chunkStart = idx * ChunkSeconds;
-                _chunkDur = Math.Min(ChunkSeconds, Math.Max(0.2, _ctx.Timeline.Length - _chunkStart));
-                var path = await EnsureChunk(_chunkStart, _chunkStart + _chunkDur);
-                if (path == null) { IsPlaying = false; return; }
-                if (seq != _renderSeq || !IsPlaying) return;
-                await LoadAndPosition(path, Playhead - _chunkStart, true);
-            }
-            catch (Exception ex) { Error?.Invoke(ex.Message); IsPlaying = false; }
-        }
-
-        async Task LoadAndPosition(string path, double offset, bool play)
-        {
-            _chunkFile = path;
-            // 同一个文件不重设 Source：重设等于重新打开，会白等一次 MediaOpened
-            if (!string.Equals(_loadedFile, path, StringComparison.OrdinalIgnoreCase))
-            {
-                _loadedFile = path;
-                _player.Source = new Uri(path);
-                if (!await WaitMediaOpened(2500)) { _loadedFile = null; return; }
-            }
-            try
-            {
-                var max = Math.Max(0, _chunkDur - 0.05);
-                _player.Position = TimeSpan.FromSeconds(Math.Max(0, Math.Min(offset, max)));
-            }
-            catch { }
-            if (play) _player.Play(); else _player.Pause();
-        }
-
-        async Task<bool> WaitMediaOpened(int timeoutMs)
-        {
-            var tcs = new TaskCompletionSource<bool>();
-            void Handler(object s, RoutedEventArgs e) { tcs.TrySetResult(true); }
-            void Fail(object s, ExceptionRoutedEventArgs e) { tcs.TrySetResult(false); }
-            _player.MediaOpened += Handler;
-            _player.MediaFailed += Fail;
-            try
-            {
-                var done = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs));
-                return done == tcs.Task && tcs.Task.Result;
-            }
-            finally { _player.MediaOpened -= Handler; _player.MediaFailed -= Fail; }
-        }
-
-        /// <summary>时间线内容变了（改参数、撤销、删除片段）时调用，强制重算当前这一段的预览。</summary>
+        /// <summary>时间线内容变了：重新生成代理并刷新当前画面。</summary>
         public void Invalidate()
         {
+            _seq++;
+            IsPlaying = false;
+            _opened = false;
             _loadedFile = null;
-            _chunkFile = null;
-            try { _player.Stop(); _player.Source = null; } catch { }
-            _ = ShowPausedFrame();
+            try { _mp.Close(); } catch { }
+            _ = PrewarmThenShowFrame();
         }
 
-        async Task<string> EnsureChunk(double t0, double t1)
+        async Task PrewarmThenShowFrame()
         {
-            if (t1 - t0 < 0.05) return null;
-            var w = 640;
-            var h = (int)Math.Round(w * (double)_ctx.Timeline.Height / Math.Max(1, _ctx.Timeline.Width));
-            if (h % 2 == 1) h++;
-            var keySrc = JsonSerializer.Serialize(_ctx.Timeline) + $"|{t0:0.00}|{t1:0.00}|{w}x{h}";
-            var key = Convert.ToHexString(SHA1.HashData(Encoding.UTF8.GetBytes(keySrc))).Substring(0, 16);
-            var file = Path.Combine(_ctx.PreviewDir, key + ".mp4");
-            if (File.Exists(file) && new FileInfo(file).Length > 1024) return file;
-
-            _renderCts?.Cancel();
-            var cts = new CancellationTokenSource();
-            _renderCts = cts;
-            BusyChanged?.Invoke(true, "正在生成预览");
-            try
-            {
-                var tmp = Path.Combine(_ctx.TmpDir, key + ".mp4");
-                var plan = GraphBuilder.Build(_ctx, t0, t1, w, h, true, tmp, _ctx.CacheDir);
-                var rc = await Ffmpeg.RunAsync(plan.Args, _ctx.CacheDir, t1 - t0, null, null, cts.Token);
-                if (rc != 0 || !File.Exists(tmp)) { Error?.Invoke("预览渲染失败"); return null; }
-                if (File.Exists(file)) File.Delete(file);
-                File.Move(tmp, file);
-                return file;
-            }
-            catch (OperationCanceledException) { return null; }
-            catch (Exception ex) { Error?.Invoke(ex.Message); return null; }
-            finally { BusyChanged?.Invoke(false, null); }
+            var path = await EnsureFull(true, CancellationToken.None);
+            if (path == null) return;
+            await OpenAndPosition(path, Playhead, false);
         }
+
+        /// <summary>打开工程后后台预渲染 + 预加载，点播放时直接出画面。</summary>
+        public void Prewarm()
+        {
+            _ = PrewarmThenShowFrame();
+        }
+
+        static void TryDelete(string p) { try { if (File.Exists(p)) File.Delete(p); } catch { } }
     }
 }
