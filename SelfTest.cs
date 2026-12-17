@@ -114,12 +114,107 @@ namespace Quiddre
                     var sil = Ffmpeg.DetectSilence(demo);
                     W($"静音检测: 段数={sil.Count}");
                     var scenes = Ffmpeg.DetectScenes(demo);
-                    W($"镜头检测: 切点={scenes.Count} ({string.Join(",", scenes.Take(6).Select(x => x.ToString("0.00")))}) ");
+                    W($"镜头检测: 切点={scenes.Count} ({string.Join(",", scenes.Take(6).Select(x => x.ToString("0.00")))})");
                     var wav = Path.Combine(ctx.TmpDir, "tts.wav");
                     AiTools.Synthesize("你好，这是 Quiddre Video 的语音合成测试。", wav, AiTools.DefaultVoice(), 0);
                     W($"语音合成: {(File.Exists(wav) ? (new FileInfo(wav).Length / 1024) + "KB" : "失败")}");
                 }
                 catch (Exception ex) { W("AI 步骤异常: " + ex.Message); }
+
+                // 5) 效果矩阵：每个滤镜预设、每种转场、全参数调色、文字描边、降噪变声、多音轨混音
+                //    逐个单独渲 2 秒，任何一条滤镜链语法出错都会在这里暴露
+                try
+                {
+                    var fxRoot = Path.Combine(root, "fx");
+                    Directory.CreateDirectory(fxRoot);
+                    var fx = ProjectContext.Create(Path.Combine(root, "fxproj"), "效果自检", 1280, 720, 30);
+                    var fm = fx.Import(demo);
+                    var ftrack = fx.Timeline.Tracks[0];
+                    var fc = new Clip { MaterialId = fm.Id, Kind = ClipKind.Video, Start = 0, Duration = 2 };
+                    ftrack.Clips.Add(fc);
+
+                    var ftx = fx.Timeline.Tracks.First(t => t.Type == TrackType.Text);
+                    ftx.Clips.Add(new Clip
+                    {
+                        Kind = ClipKind.Text, Start = 0, Duration = 2,
+                        Text = new TextSpec
+                        {
+                            Content = "描边底色测试", FontSize = 48, Border = 3, BorderColor = "#000000",
+                            BgColor = "#000000", BgPad = 12, Shadow = true
+                        }
+                    });
+
+                    // 两条额外音轨，专门用来压 amix + 音量补偿这条路径
+                    var faud = fx.Timeline.Tracks.First(t => t.Type == TrackType.Audio);
+                    faud.Clips.Add(new Clip { MaterialId = fm.Id, Kind = ClipKind.Audio, Start = 0, Duration = 2, Volume = 0.6 });
+                    faud.Clips.Add(new Clip { MaterialId = fm.Id, Kind = ClipKind.Audio, Start = 0, Duration = 1, Volume = 0.4, FadeIn = 0.3 });
+
+                    int fxPass = 0, fxTotal = 0;
+                    bool TryRender(string tag, Action<Clip> setup)
+                    {
+                        setup(fc);
+                        fxTotal++;
+                        var o = Path.Combine(fxRoot, $"fx_{fxTotal:00}.mp4");
+                        try
+                        {
+                            var pl = GraphBuilder.Build(fx, 0, 2, 320, 180, true, o, fx.CacheDir);
+                            var rc = Ffmpeg.RunAsync(pl.Args, fx.CacheDir, 2, null, null, CancellationToken.None)
+                                             .GetAwaiter().GetResult();
+                            var good = rc == 0 && File.Exists(o) && new FileInfo(o).Length > 3 * 1024;
+                            if (good) { fxPass++; W($"   {tag}: OK"); }
+                            else
+                            {
+                                W($"   {tag}: 失败 rc={rc}");
+                                var full = Ffmpeg.RunCapture(Ffmpeg.Exe, pl.Args.ToArray(), 60000);
+                                foreach (var e in full.Split('\n')
+                                    .Where(l => l.Contains("Error") || l.Contains("Invalid") || l.Contains("not found"))
+                                    .Take(3))
+                                    W("      " + e.Trim());
+                            }
+                            return good;
+                        }
+                        catch (Exception ex) { W($"   {tag}: 异常 {ex.Message}"); return false; }
+                    }
+
+                    foreach (ColorPreset p in Enum.GetValues(typeof(ColorPreset)))
+                        TryRender("预设" + p, c => { c.ColorOr().Preset = p; });
+
+                    foreach (var tt in new[] { TransitionType.Dissolve, TransitionType.SlideLeft,
+                                               TransitionType.SlideUp, TransitionType.SlideDown })
+                        TryRender("转场" + tt, c =>
+                        {
+                            c.ColorOr().Preset = ColorPreset.None;
+                            c.TransitionOr().Type = tt;
+                            c.TransitionOr().Duration = 0.6;
+                        });
+
+                    TryRender("全参数调色", c =>
+                    {
+                        c.TransitionOr().Type = TransitionType.None;
+                        var k = c.ColorOr();
+                        k.Preset = ColorPreset.None;
+                        k.Brightness = 0.12; k.Contrast = 1.2; k.Saturation = 1.3; k.Temperature = 0.4;
+                        k.Highlight = 0.5; k.Shadow = -0.4; k.Sharpen = 0.8; k.Vignette = 0.7;
+                    });
+
+                    TryRender("降噪变声", c =>
+                    {
+                        c.ColorOr().Preset = ColorPreset.None;
+                        c.Denoise = true; c.Pitch = 0.3;
+                    });
+
+                    W($"效果矩阵: {fxPass}/{fxTotal} 通过");
+                    ok &= fxTotal > 0 && fxPass == fxTotal;
+
+                    var lastFx = Directory.GetFiles(fxRoot, "*.mp4").OrderByDescending(File.GetLastWriteTime).FirstOrDefault();
+                    if (lastFx != null)
+                    {
+                        var pm = Ffmpeg.ProbeMedia(lastFx, null);
+                        W($"效果产物复查: {pm.Width}x{pm.Height} {pm.Duration:0.00}s 音={pm.HasAudio}");
+                        ok &= Math.Abs(pm.Duration - 2) < 0.6 && pm.HasAudio;
+                    }
+                }
+                catch (Exception ex) { W("效果矩阵异常: " + ex.Message); ok = false; }
 
                 W(ok ? "== 结果: 通过 ==" : "== 结果: 有失败项 ==");
             }
