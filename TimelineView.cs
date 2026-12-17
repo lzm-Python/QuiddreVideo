@@ -1,10 +1,12 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 
 namespace Quiddre
 {
@@ -13,10 +15,37 @@ namespace Quiddre
         public TimelineDoc Doc { get; set; }
         /// <summary>用来查素材真实长度，拖动裁剪时不能拉过素材末尾。</summary>
         public ProjectContext Ctx { get; set; }
+        /// <summary>片段 → 缩略图路径。给了就在片段里平铺缩略图，像剪映那样。</summary>
+        public Func<Clip, string> ThumbOf { get; set; }
         public double Pps { get; private set; } = 80;
         public double ScrollX { get; private set; } = 0;
         public double Playhead { get; set; } = 0;
         public Clip Selected { get; set; }
+
+        static readonly Dictionary<string, BitmapSource> _thumbs = new Dictionary<string, BitmapSource>();
+
+        static BitmapSource LoadThumb(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            if (_thumbs.TryGetValue(path, out var cached)) return cached;
+            try
+            {
+                if (!File.Exists(path)) { _thumbs[path] = null; return null; }
+                var bmp = new BitmapImage();
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+                bmp.DecodePixelHeight = 96;
+                bmp.UriSource = new Uri(path, UriKind.Absolute);
+                bmp.EndInit();
+                bmp.Freeze();
+                _thumbs[path] = bmp;
+                return bmp;
+            }
+            catch { _thumbs[path] = null; return null; }
+        }
+
+        public static void ClearThumbCache() => _thumbs.Clear();
 
         public event Action<double> SeekRequested;
         public event Action<Clip> SelectionChanged;
@@ -147,6 +176,20 @@ namespace Quiddre
             var border = sel ? new Pen(new SolidColorBrush(Color.FromRgb(0xF2, 0xC9, 0x5C)), 2)
                              : new Pen(new SolidColorBrush(Color.FromArgb(70, 255, 255, 255)), 1);
             dc.DrawRoundedRectangle(brush, border, new Rect(x, y, w, h), 4, 4);
+
+            // 缩略图平铺成胶片条，这是剪映时间线最直观的东西
+            var bmp = LoadThumb(ThumbOf?.Invoke(clip));
+            if (bmp != null && w > 26 && h > 12)
+            {
+                dc.PushClip(new RectangleGeometry(new Rect(x, y, w, h), 4, 4));
+                double th = h;
+                double tw = th * bmp.PixelWidth / (double)Math.Max(1, bmp.PixelHeight);
+                if (tw < 10) tw = 10;
+                for (double px = x; px < x + w; px += tw)
+                    dc.DrawImage(bmp, new Rect(px, y, tw, th));
+                dc.Pop();
+                dc.DrawRoundedRectangle(new SolidColorBrush(Color.FromArgb(118, 0, 0, 0)), null, new Rect(x, y, w, h), 4, 4);
+            }
 
             if (w > 30)
             {
