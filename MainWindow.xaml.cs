@@ -85,10 +85,12 @@ namespace Quiddre
             _undo.Clear();
             Timeline.Doc = ctx.Timeline;
             Timeline.Ctx = ctx;
+            Timeline.ThumbOf = c => ctx.Materials.FirstOrDefault(m => m.Id == c.MaterialId)?.Thumb;
             Timeline.Selected = null;
             Timeline.Playhead = 0;
             MediaList.ItemsSource = ctx.Materials;
             RefreshMediaCount();
+            ResetTabs();
             Title = "Quiddre Video — " + ctx.Project.Name;
 
             _preview = new PreviewController(Player, ctx);
@@ -112,6 +114,8 @@ namespace Quiddre
             BuildProps(null);
             UpdateTimelineInfo();
             var lost = ctx.Materials.Count(m => m.Missing);
+            if (lost > 0)
+                PreviewHint.Text = $"{lost} 个素材文件已经不在了，预览和导出都会是黑的。\n右键素材库 →「按文件夹批量重新定位」把它们找回来。";
             Status(lost > 0
                 ? $"项目已载入：{ctx.Root}　⚠ {lost} 个素材文件已丢失"
                 : "项目已载入：" + ctx.Root);
@@ -120,10 +124,228 @@ namespace Quiddre
 
         void RefreshMediaCount()
         {
-            var miss = _ctx.Materials.Count(m => m.Missing);
+            var list = (MediaList.ItemsSource as IEnumerable<MediaItem>) ?? _ctx?.Materials;
+            if (list == null) { MediaCount.Text = "共 0 项"; return; }
+            var all = list.ToList();
+            var miss = all.Count(m => m.Missing);
             MediaCount.Text = miss > 0
-                ? $"共 {_ctx.Materials.Count} 项 · {miss} 项文件缺失"
-                : $"共 {_ctx.Materials.Count} 项";
+                ? $"共 {all.Count} 项 · {miss} 项文件缺失"
+                : $"共 {all.Count} 项";
+        }
+
+        // ── 左侧分类标签：媒体 / 音频 / 文字 / 特效 / 转场 / 滤镜 ──────────────
+        string _tab = "media";
+
+        void ResetTabs()
+        {
+            _tab = "media";
+            foreach (var b in new[] { TabMedia, TabAudio, TabText, TabEffect, TabTrans, TabFilter })
+            {
+                bool on = b == TabMedia;
+                b.Foreground = (Brush)FindResource(on ? "Accent" : "Muted");
+                b.Background = on ? new SolidColorBrush(Color.FromRgb(0x3A, 0x33, 0x20)) : Brushes.Transparent;
+            }
+            ShowTab();
+        }
+
+        void OnTabClick(object sender, RoutedEventArgs e)
+        {
+            if (sender is not Button btn) return;
+            _tab = btn.Tag as string ?? "media";
+            foreach (var b in new[] { TabMedia, TabAudio, TabText, TabEffect, TabTrans, TabFilter })
+            {
+                bool on = b == btn;
+                b.Foreground = (Brush)FindResource(on ? "Accent" : "Muted");
+                b.Background = on ? new SolidColorBrush(Color.FromRgb(0x3A, 0x33, 0x20)) : Brushes.Transparent;
+            }
+            ShowTab();
+        }
+
+        void ShowTab()
+        {
+            bool isMedia = _tab == "media" || _tab == "audio";
+            MediaList.Visibility = isMedia ? Visibility.Visible : Visibility.Collapsed;
+            PresetList.Visibility = isMedia ? Visibility.Collapsed : Visibility.Visible;
+
+            if (isMedia)
+            {
+                MediaList.ItemsSource = _tab == "audio"
+                    ? _ctx?.Materials.Where(m => m.Kind == ClipKind.Audio || m.HasAudio).ToList()
+                    : _ctx?.Materials;
+                RefreshMediaCount();
+                return;
+            }
+
+            PresetList.ItemsSource = _tab switch
+            {
+                "text" => Presets.Texts(),
+                "effect" => Presets.Effects(),
+                "trans" => Presets.Transitions(),
+                _ => Presets.Filters()
+            };
+            MediaCount.Text = _tab switch
+            {
+                "text" => "点一项 → 加到文字轨",
+                "effect" => "先选片段，再点应用",
+                "trans" => "先选片段，转场在开头",
+                _ => "先选片段，再点应用"
+            };
+        }
+
+        void OnPresetClick(object sender, MouseButtonEventArgs e)
+        {
+            if (_ctx == null) return;
+            if (PresetList.SelectedItem is not PresetEntry entry) return;
+            switch (_tab)
+            {
+                case "text": AddTextPreset(entry); break;
+                case "filter": ApplyFilter(entry); break;
+                case "trans": ApplyTransition(entry); break;
+                case "effect": ApplyEffect(entry); break;
+            }
+            PresetList.SelectedItem = null;
+        }
+
+        void AddTextPreset(PresetEntry entry)
+        {
+            var track = _ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Text);
+            if (track == null)
+            {
+                track = new Track { Type = TrackType.Text, Name = "文字" };
+                _ctx.Timeline.Tracks.Add(track);
+            }
+            var s = (TextSpec)entry.Tag;
+            var clip = new Clip
+            {
+                Kind = ClipKind.Text,
+                Name = entry.Name,
+                Start = Timeline.Playhead,
+                Duration = 4,
+                Text = new TextSpec
+                {
+                    Content = s.Content, FontSize = s.FontSize, Color = s.Color, X = s.X, Y = s.Y,
+                    Shadow = s.Shadow, Border = s.Border, BorderColor = s.BorderColor,
+                    BgColor = s.BgColor, BgPad = s.BgPad, Bold = s.Bold
+                }
+            };
+            track.Clips.Add(clip);
+            _ctx.Timeline.Normalize();
+            _selected = clip;
+            Timeline.Selected = clip;
+            BuildProps(clip);
+            MarkDirty();
+            Status($"已加文字「{entry.Name}」，在右侧改成你要的字");
+        }
+
+        void ApplyFilter(PresetEntry entry)
+        {
+            var c = _selected;
+            if (c == null) { Status("先在时间线上点一个片段"); return; }
+            if (c.Kind == ClipKind.Audio) { Status("音频片段没有画面"); return; }
+            c.ColorOr().Preset = (ColorPreset)entry.Tag;
+            MarkDirty();
+            BuildProps(c);
+            Status($"已套用滤镜「{entry.Name}」");
+        }
+
+        void ApplyTransition(PresetEntry entry)
+        {
+            var c = _selected;
+            if (c == null) { Status("先在时间线上点一个片段"); return; }
+            var t = c.TransitionOr();
+            t.Type = (TransitionType)entry.Tag;
+            if (t.Duration <= 0.05) t.Duration = 0.5;
+            MarkDirty();
+            BuildProps(c);
+            Status($"已加转场「{entry.Name}」");
+        }
+
+        void ApplyEffect(PresetEntry entry)
+        {
+            var c = _selected;
+            if (c == null) { Status("先在时间线上点一个片段"); return; }
+            if (entry.Tag is Action<Clip> act) act(c);
+            MarkDirty();
+            BuildProps(c);
+            Status($"已应用「{entry.Name}」");
+        }
+
+        // ── 素材丢失后的重新定位 ──────────────────────────────────────
+        static readonly string[] MediaExts = { ".mp4", ".mov", ".mkv", ".avi", ".webm", ".m4v", ".wmv",
+            ".png", ".jpg", ".jpeg", ".bmp", ".webp", ".gif", ".mp3", ".wav", ".m4a", ".aac", ".flac" };
+
+        void RelinkItem(MediaItem item, string newPath)
+        {
+            var thumb = Path.Combine(_ctx.ThumbDir, Guid.NewGuid().ToString("N") + ".jpg");
+            var probe = Ffmpeg.ProbeMedia(newPath, thumb);
+            item.Path = newPath;
+            item.Name = string.IsNullOrWhiteSpace(probe.Name) ? Path.GetFileName(newPath) : probe.Name;
+            if (probe.Duration > 0) item.Duration = probe.Duration;
+            if (probe.Width > 0) { item.Width = probe.Width; item.Height = probe.Height; }
+            if (probe.Fps > 0) item.Fps = probe.Fps;
+            item.HasVideo = probe.HasVideo;
+            item.HasAudio = probe.HasAudio;
+            if (File.Exists(probe.Thumb)) item.Thumb = probe.Thumb;
+        }
+
+        void OnRelinkOne(object sender, RoutedEventArgs e)
+        {
+            if (_ctx == null) return;
+            if (MediaList.SelectedItem is not MediaItem item) { Status("先在列表里点中一个素材"); return; }
+            var dlg = new OpenFileDialog
+            {
+                Title = "找到这个素材的新位置",
+                Filter = "媒体文件|*.mp4;*.mov;*.mkv;*.avi;*.webm;*.m4v;*.png;*.jpg;*.jpeg;*.bmp;*.webp;*.mp3;*.wav;*.m4a;*.aac|所有文件|*.*"
+            };
+            if (dlg.ShowDialog() != true) return;
+            RelinkItem(item, dlg.FileName);
+            MediaList.Items.Refresh();
+            RefreshMediaCount();
+            _ctx.Save();
+            Status($"已重新定位：{item.Name}");
+        }
+
+        void OnRelinkFolder(object sender, RoutedEventArgs e)
+        {
+            if (_ctx == null) return;
+            var dlg = new OpenFolderDialog { Title = "选择素材所在的文件夹（按文件名匹配）" };
+            if (dlg.ShowDialog() != true) return;
+
+            List<string> files;
+            try
+            {
+                files = Directory.GetFiles(dlg.FolderName, "*.*", SearchOption.AllDirectories)
+                    .Where(f => MediaExts.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
+            }
+            catch (Exception ex) { MessageBox.Show(this, "读取文件夹失败：" + ex.Message); return; }
+
+            int ok = 0;
+            var misses = new List<string>();
+            foreach (var m in _ctx.Materials.Where(x => x.Missing).ToList())
+            {
+                var name = Path.GetFileName(m.Path ?? "");
+                var hit = files.FirstOrDefault(f => string.Equals(Path.GetFileName(f), name, StringComparison.OrdinalIgnoreCase));
+                if (hit == null) { misses.Add(name); continue; }
+                RelinkItem(m, hit);
+                ok++;
+            }
+            MediaList.Items.Refresh();
+            RefreshMediaCount();
+            _ctx.Save();
+            Status($"批量重新定位：成功 {ok} 个" + (misses.Count > 0 ? $"，还有 {misses.Count} 个没找到同名文件" : ""));
+        }
+
+        void OnRemoveMedia(object sender, RoutedEventArgs e)
+        {
+            if (_ctx == null) return;
+            if (MediaList.SelectedItem is not MediaItem item) { Status("先在列表里点中一个素材"); return; }
+            int used = _ctx.Timeline.Tracks.SelectMany(t => t.Clips).Count(c => c.MaterialId == item.Id);
+            if (used > 0 && MessageBox.Show(this, $"这个素材在时间线上用了 {used} 次，移除后那些片段会变空白。继续？",
+                "移除素材", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return;
+            _ctx.Materials.Remove(item);
+            ShowTab();
+            _ctx.Save();
+            Status("已从项目移除素材");
         }
 
         void Status(string msg) => StatusText.Text = msg;
