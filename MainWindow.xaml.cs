@@ -404,6 +404,41 @@ namespace Quiddre
         }
 
         // ---------- 项目 ----------
+
+        /// <summary>画布比例。之前画布写死 1920×1080，竖屏素材进来只能缩成中间一条、两边全黑，且事后改不了。</summary>
+        void OnCanvasMenu(object sender, RoutedEventArgs e)
+        {
+            if (_ctx == null) { Status("先打开一个项目"); return; }
+            var menu = new ContextMenu();
+            void Add(string title, int w, int h)
+            {
+                var mi = new MenuItem { Header = $"{title}   {w}×{h}", IsChecked = _ctx.Timeline.Width == w && _ctx.Timeline.Height == h };
+                mi.Click += (s, ev) => SetCanvas(w, h);
+                menu.Items.Add(mi);
+            }
+            Add("竖屏 9:16", 1080, 1920);
+            Add("竖屏 4:5", 1080, 1350);
+            Add("方形 1:1", 1080, 1080);
+            Add("横屏 16:9", 1920, 1080);
+            Add("横屏 4:3", 1440, 1080);
+            menu.PlacementTarget = (Button)sender;
+            menu.IsOpen = true;
+        }
+
+        void SetCanvas(int w, int h)
+        {
+            if (_ctx == null) return;
+            if (_ctx.Timeline.Width == w && _ctx.Timeline.Height == h) return;
+            _ctx.Timeline.Width = w;
+            _ctx.Timeline.Height = h;
+            _ctx.Project.Width = w;
+            _ctx.Project.Height = h;
+            _ctx.Save();
+            Timeline.InvalidateVisual();
+            if (_preview != null) _preview.Invalidate();
+            Status($"画布已改为 {w}×{h}");
+        }
+
         void OnNewProject(object sender, RoutedEventArgs e)
         {
             var dlg = new TextInputDialog("新建项目", "项目名称", "未命名项目") { Owner = this };
@@ -449,6 +484,7 @@ namespace Quiddre
         void ImportFiles(IEnumerable<string> files)
         {
             var list = files.ToList();
+            var wasEmpty = _ctx.Timeline.Tracks.Sum(t => t.Clips.Count) == 0;
             Status($"正在解析 {list.Count} 个素材…");
             Mouse.OverrideCursor = Cursors.Wait;
             try
@@ -460,6 +496,22 @@ namespace Quiddre
                 }
             }
             finally { Mouse.OverrideCursor = null; }
+
+            // 空项目导入竖屏素材时自动把画布切成竖屏：否则画面只占中间一条，两边全黑，
+            // 而画布以前是写死的 1920×1080，用户还改不了。
+            if (wasEmpty)
+            {
+                var first = _ctx.Materials.FirstOrDefault(m => m.Width > 0 && m.Height > 0 && !m.Missing);
+                if (first != null)
+                {
+                    var portrait = first.Height > first.Width;
+                    var sq = Math.Abs((double)first.Height / Math.Max(1, first.Width) - 1) < 0.08;
+                    var curIsWide = _ctx.Timeline.Width >= _ctx.Timeline.Height;
+                    if (portrait && curIsWide) SetCanvas(1080, 1920);
+                    else if (sq && curIsWide) SetCanvas(1080, 1080);
+                }
+            }
+
             MediaList.ItemsSource = null;
             MediaList.ItemsSource = _ctx.Materials;
             RefreshMediaCount();
