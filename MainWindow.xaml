@@ -171,8 +171,8 @@
                     <RowDefinition Height="46"/>
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0" Margin="8">
-                    <MediaElement x:Name="Player" Stretch="Uniform" LoadedBehavior="Manual" UnloadedBehavior="Manual"
-                                  ScrubbingEnabled="True"/>
+                    <Rectangle x:Name="PlayerSurface" Stretch="Uniform"
+                               RenderOptions.BitmapScalingMode="HighQuality"/>
                     <Border x:Name="BusyPanel" Background="#CC000000" Visibility="Collapsed">
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                             <TextBlock x:Name="BusyText" Text="正在生成预览" Foreground="{StaticResource Accent}" FontSize="14" HorizontalAlignment="Center"/>
