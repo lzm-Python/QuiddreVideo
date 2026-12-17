@@ -36,6 +36,7 @@
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
                     <Button x:Name="BtnUndo" Style="{StaticResource ToolBtn}" Content="撤销" Click="OnUndo"/>
+                    <Button x:Name="BtnCanvas" Style="{StaticResource ToolBtn}" Content="画布" Click="OnCanvasMenu"/>
                     <Button x:Name="BtnAi" Style="{StaticResource ToolBtn}" Content="AI 工具" Click="OnAiMenu"/>
                     <Button x:Name="BtnExport" Style="{StaticResource AccentBtn}" Content="导出" Click="OnExport"/>
                     <Button x:Name="BtnSettings" Style="{StaticResource ToolBtn}" Content="设置" Margin="8,0,0,0" Click="OnSettings"/>
@@ -171,8 +172,8 @@
                     <RowDefinition Height="46"/>
                 </Grid.RowDefinitions>
                 <Grid Grid.Row="0" Margin="8">
-                    <Rectangle x:Name="PlayerSurface" Stretch="Uniform"
-                               RenderOptions.BitmapScalingMode="HighQuality"/>
+                    <Border x:Name="PlayerSurface"
+                            RenderOptions.BitmapScalingMode="HighQuality"/>
                     <Border x:Name="BusyPanel" Background="#CC000000" Visibility="Collapsed">
                         <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center">
                             <TextBlock x:Name="BusyText" Text="正在生成预览" Foreground="{StaticResource Accent}" FontSize="14" HorizontalAlignment="Center"/>
