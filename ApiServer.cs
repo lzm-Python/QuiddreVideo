@@ -257,6 +257,7 @@ namespace Quiddre
                     var target = first[1];
                     int len = 0;
                     string token = null;
+                    string rangeHeader = null;
 
                     foreach (var ln in lines.Skip(1))
                     {
@@ -266,6 +267,7 @@ namespace Quiddre
                         var v = ln.Substring(idx + 1).Trim();
                         if (k == "content-length") int.TryParse(v, out len);
                         else if (k == "x-quiddre-token") token = v;
+                        else if (k == "range") rangeHeader = v;
                     }
 
                     string body = "";
@@ -300,7 +302,7 @@ namespace Quiddre
                         return;
                     }
 
-                    Route(client, method, path, query, body);
+                    Route(client, method, path, query, body, rangeHeader);
                 }
             }
             catch (Exception ex)
@@ -309,10 +311,13 @@ namespace Quiddre
             }
         }
 
-        static void Route(TcpClient client, string method, string path, string query, string body)
+        static void Route(TcpClient client, string method, string path, string query, string body, string range = null)
         {
             path = (path ?? "/").TrimEnd('/');
             if (path.Length == 0) path = "/";
+
+            // 编辑器接口（网页版与桌面壳共用）
+            if (path.StartsWith("/api/") && EditorApi.Handle(client, method, path, query, body, range)) return;
 
             if (method == "GET" && path == "/health")
             {
@@ -345,6 +350,8 @@ namespace Quiddre
                 }
                 return;
             }
+
+            if (method == "GET" && ServeStatic(client, path)) return;
 
             if (method == "POST" && path == "/scan")
             {
@@ -405,10 +412,32 @@ namespace Quiddre
         {
             var candidates = new[]
             {
+                Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pages", "studio.html"),
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pages", "agnes.html"),
                 Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pages", "index.html")
             };
             return candidates.FirstOrDefault(File.Exists);
+        }
+
+        /// <summary>pages 目录下的静态文件（css/js/图片）。</summary>
+        static bool ServeStatic(TcpClient client, string path)
+        {
+            if (string.IsNullOrEmpty(path) || path == "/") return false;
+            var name = path.TrimStart('/');
+            if (name.Contains("..")) return false;
+            var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "pages", name);
+            if (!File.Exists(file)) return false;
+            var ext = Path.GetExtension(file).ToLowerInvariant();
+            var ct = ext == ".css" ? "text/css; charset=utf-8"
+                : ext == ".js" ? "application/javascript; charset=utf-8"
+                : ext == ".html" ? "text/html; charset=utf-8"
+                : ext == ".png" ? "image/png"
+                : ext == ".jpg" || ext == ".jpeg" ? "image/jpeg"
+                : ext == ".svg" ? "image/svg+xml"
+                : ext == ".ico" ? "image/x-icon"
+                : "application/octet-stream";
+            WriteRaw(client, 200, ct, File.ReadAllBytes(file));
+            return true;
         }
 
         // ───────────── 扫目录 ─────────────
@@ -744,13 +773,13 @@ namespace Quiddre
             return null;
         }
 
-        static void Write(TcpClient client, int code, object payload)
+        public static void Write(TcpClient client, int code, object payload)
         {
             var json = JsonSerializer.Serialize(payload, JS);
             WriteRaw(client, code, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(json));
         }
 
-        static void WriteRaw(TcpClient client, int code, string contentType, byte[] body)
+        public static void WriteRaw(TcpClient client, int code, string contentType, byte[] body)
         {
             try
             {
