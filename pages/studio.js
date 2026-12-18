@@ -106,13 +106,13 @@ async function addMatToTL(mid, trackId, at) {
     name: m.name
   };
   const r = await api('/api/clip/set', { trackId: target, clip });
-  setState({ ...stateOf(r), root: S.root, version: S.proj && '1.5.1' });
+  setState({ ...stateOf(r), root: S.root, version: S.proj && '1.6.0' });
   S.selId = r.timeline.tracks.flatMap(t => t.clips).find(c => c.materialId === mid && Math.abs(c.start - start) < 0.01)?.id || S.selId;
   renderTL(); renderProps();
   invalidatePreview();
 }
 function stateOf(r) {
-  return { project: S.proj, timeline: r.timeline, materials: S.mats, root: S.root, version: '1.5.1' };
+  return { project: S.proj, timeline: r.timeline, materials: S.mats, root: S.root, version: '1.6.0' };
 }
 function tlEndOnTrack(trackId) {
   const t = S.tl.tracks.find(x => x.id === trackId);
