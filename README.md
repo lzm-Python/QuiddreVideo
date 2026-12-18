@@ -14,6 +14,33 @@
 > 网页界面只是通过 `http://127.0.0.1:18923/api/*` 操作它。
 > 所以 Windows 版也能用同一个网页界面，两边打开同一个工程目录即可互换。
 
+## 下载
+
+全部发行包在 [Releases](https://github.com/lzm-Python/QuiddreVideo/releases/latest) 里，一个版本八个文件。
+
+**Windows 64 位**（绝大多数电脑）
+- `QuiddreVideo-1.6.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
+- `QuiddreVideo-1.6.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
+
+**Windows 32 位**（老机器 / 32 位系统）
+- `QuiddreVideo-1.6.0-win-x86-setup.exe` 安装版 34.8 MB
+- `QuiddreVideo-1.6.0-win-x86-green.zip` 绿色版 34.8 MB
+
+32 位包里的 ffmpeg 是 GPL 构建，带 libx264，导出 H.264 正常。体积比 64 位大是因为 32 位 ffmpeg 压不动。
+
+**Linux**
+- `QuiddreVideo-1.6.0-linux-x64.deb` 完整安装包 28.9 MB，自带 ffmpeg
+- `QuiddreVideo-1.6.0-linux-x64-lite.deb` 轻量安装包 0.6 MB，用系统 ffmpeg
+- `QuiddreVideo-1.6.0-linux-x64-green.tar.gz` 绿色版 29.7 MB
+- `QuiddreVideo-1.6.0-linux-x64-lite-green.tar.gz` 轻量绿色版 0.7 MB
+
+**运行时**
+Windows 版依赖 .NET 8 桌面运行时，32 位和 64 位是两套独立的包，装错版本会起不来：
+64 位包配 `Windows x64`，32 位包配 `Windows x86`。下载地址 <https://dotnet.microsoft.com/download/dotnet/8.0>。
+安装程序启动时会先检测，缺了会提示并给出下载页。
+
+Linux 的 deb 会自动拉 `dotnet-runtime-8.0` 依赖；绿色版要自己先装好运行时。
+
 ## 它和剪映的关系
 
 剪映专业版的运行逻辑大致分五层：启动器 + 差量热更新、Qt6/QML + CEF 壳、自研 VE 渲染引擎 + FFmpeg 媒体层、本地 AI 模型库、以及"一个草稿一个文件夹"的数据层。
@@ -140,6 +167,35 @@ upx --best tools\ffmpeg.exe
 已知风险：UPX 压缩过的 exe 可能被杀软误报（HackTool/UPX 一类）。真被拦了，把原版 ffmpeg 放回 `tools/` 即可，或在"设置"里指定外部 ffmpeg 路径，程序不校验文件哈希。
 
 FFmpeg 放在 `tools/` 下即可，也可以在"设置"里指定外部路径。要求 ffmpeg 带 `libx264`、`drawtext`、`loudnorm/atempo` 等常用滤镜；本项目自带的是 4.1.0 静态版（约 61MB，是全包最大的一块）。不依赖 ffprobe：媒体探测直接解析 `ffmpeg -hide_banner -i <file>` 的文本输出。
+
+## 安装器与打包
+
+Windows 的安装程序不是 Inno Setup / NSIS 打的，是 `setup/Installer.cs` 用 `csc.exe` 直接编的自研安装器，产物 20~30KB + 内嵌 payload。
+
+它同时是卸载器：带 `/uninstall` 参数运行就是卸载流程，装完会在程序目录放一个 22KB 的 `uninstall.exe`（同一份源码用 `/define:UNINSTALL_ONLY` 条件编译出来，避免把 20MB 的安装包复制一份进去）。
+
+支持的命令行：
+
+```
+Setup.exe                 图形安装
+Setup.exe /S              静默安装
+Setup.exe /DIR=D:\Path    指定目录
+Setup.exe /noshortcut     不建快捷方式
+Setup.exe /uninstall      卸载
+```
+
+编译（64 位）：
+
+```powershell
+csc /target:winexe /win32icon:setup\quiddre.ico `
+    /resource:payload-x64.zip,payload `
+    /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
+    /out:QuiddreVideo-1.6.0-win-x64-setup.exe setup\Installer.cs
+```
+
+32 位再加 `/define:X86BUILD`，它决定运行时检测查的是 x64 还是 x86 的 .NET，以及 payload 对应的架构。
+
+`payload-*.zip` 就是把发布目录打成的 zip，安装器运行时解压到目标目录。绿色版就是同一个目录直接压 zip，不经过安装器。
 
 ## 对外接口
 
