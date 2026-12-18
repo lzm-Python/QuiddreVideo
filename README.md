@@ -1,6 +1,18 @@
 # Quiddre Video
 
-一个参考剪映专业版架构思路做的 Windows 视频剪辑软件，C# WPF + FFmpeg，非商用、开源。
+一个参考剪映专业版架构思路做的视频剪辑软件，C# + FFmpeg，开源、非商用。
+
+两种形态，同一套工程格式：
+
+| | Windows 桌面版 | Linux 版 / 网页版 |
+| --- | --- | --- |
+| 界面 | C# WPF 原生窗口 | 浏览器里的编辑器（`pages/studio.*`） |
+| 内核 | 同一个 `ApiServer` / `GraphBuilder` / `Ffmpeg` | `quiddre-core`（跨平台，剥掉界面） |
+| 打开方式 | `QuiddreVideo.exe` | `./quiddre-video`（本地服务 + 浏览器应用窗口） |
+
+> 内核与界面是分开的：时间线、渲染图、工程存盘全在 `quiddre-core` 里，
+> 网页界面只是通过 `http://127.0.0.1:18923/api/*` 操作它。
+> 所以 Windows 版也能用同一个网页界面，两边打开同一个工程目录即可互换。
 
 ## 它和剪映的关系
 
@@ -210,6 +222,30 @@ QuiddreVideo.exe --selftest
 - 修：输入框里按 Delete / 空格会误删片段、误触播放
 - 加：滤镜预设 9 种、转场 4 种、调色 8 参数、文字描边与底色、音频降噪与变声
 - 加：自检增加"效果矩阵"，9 预设 + 4 转场 + 全参数调色 + 降噪变声逐条渲染校验
+
+
+## 1.5.1 Linux 版 / 网页版
+
+- 加：跨平台内核 `QuiddreCore`（net8.0），复用全部纯逻辑源码，Windows / Linux 一次编译
+- 加：网页版编辑器（`pages/studio.html` / `studio.css` / `studio.js`），素材库、多轨时间线、属性面板、导出、AI 工具全在里面
+- 加：`/api/*` 编辑器接口（工程、素材、片段、轨道、预览、导出、抽帧、AI），桌面版与网页版共用
+- 加：`/api/file` 支持 HTTP Range，浏览器里的 `<video>` 才能拖动播放
+- 加：`/api/frame` 单帧抽图，改完时间线立刻能看到当前位置画面
+- 修复：抽帧（局部渲染）时转场淡入被重新计时导致画面全黑；淡入淡出 st 为负值让 ffmpeg 报错
+- 修复：`ffmpeg` 可执行名按平台区分，并在 PATH 里解析成绝对路径
+- Linux 发行包：完整版（自带 .NET，30MB）与轻量版（依赖系统 .NET 8，0.7MB）
+- Linux 里用 `espeak-ng` 代替 Windows 的 `System.Speech` 做离线配音
+
+### Linux 用法
+
+```bash
+tar -xzf QuiddreVideo-1.5.1-linux-x64.tar.gz
+cd QuiddreVideo-1.5.1-linux-x64
+./install.sh          # 装进应用菜单（可选）
+./quiddre-video       # 启动：拉起内核 + 打开界面
+```
+
+依赖 `ffmpeg`（`sudo apt install ffmpeg`），浏览器用系统里已有的 chromium / chrome / edge / firefox。
 
 ## 许可
 
