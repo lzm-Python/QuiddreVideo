@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Quiddre Video</title>
+<link rel="stylesheet" href="studio.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- 顶栏 -->
+  <div id="top">
+    <div class="brand"><span class="dot">Q</span>Quiddre Video<small id="verTag"></small></div>
+    <button class="tbtn" id="btnNew">新建</button>
+    <button class="tbtn" id="btnOpen">打开</button>
+    <button class="tbtn" id="btnSave">保存</button>
+    <button class="tbtn" id="btnCanvas">画布 ▾</button>
+    <div class="spacer"></div>
+    <div id="projName">—</div>
+    <button class="tbtn" id="btnPreview">生成预览</button>
+    <button class="tbtn primary" id="btnExport">导出</button>
+  </div>
+
+  <div id="mid">
+    <!-- 左：素材库 -->
+    <div id="left">
+      <div class="panel-head">
+        素材库
+        <button class="mini" id="btnAddMat">＋ 添加</button>
+      </div>
+      <div id="matList"></div>
+      <div id="dropZone">点这里选文件<br><span style="font-size:11px">也可以把文件拖进窗口</span></div>
+    </div>
+
+    <!-- 中：预览 -->
+    <div id="center">
+      <div id="stageWrap">
+        <div id="stageBox">
+          <video id="vid" playsinline></video>
+          <img id="still" alt="">
+        </div>
+        <div id="stageHint">导入素材后拖到时间线<br>点「生成预览」可以整片播放</div>
+      </div>
+      <div id="playbar">
+        <button id="btnPlay">▶</button>
+        <div class="timecode"><span id="curT">00:00:00</span> / <span id="totT">00:00:00</span></div>
+        <div id="seekWrap"><div id="seekFill"></div><div id="seekHead"></div></div>
+        <div class="zoomctl">缩放 <input type="range" id="zoom" min="10" max="300" value="80"></div>
+      </div>
+      <div id="tlBar">
+        <button id="btnSplit">分割</button>
+        <button id="btnDup">复制</button>
+        <button class="danger" id="btnDel">删除</button>
+        <div class="sep"></div>
+        <button id="btnAddVideo">＋视频轨</button>
+        <button id="btnAddAudio">＋音频轨</button>
+        <button id="btnAddText">＋文字</button>
+        <div class="sep"></div>
+        <button id="btnFit">适应</button>
+        <div class="spacer"></div>
+        <span style="color:#6d7382;font-size:11px" id="tlInfo"></span>
+      </div>
+      <div id="tl">
+        <div id="tlInner">
+          <div id="ruler"></div>
+          <div id="tracks"></div>
+          <div id="playhead" style="left:96px"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 右：属性 -->
+    <div id="right">
+      <div class="tabs">
+        <button class="on" data-pane="base">基础</button>
+        <button data-pane="color">调色</button>
+        <button data-pane="text">文字</button>
+        <button data-pane="fx">效果</button>
+        <button data-pane="ai">工具</button>
+      </div>
+      <div class="pane on" id="pane-base">
+        <div class="sect">片段</div>
+        <div id="pBase"><div class="empty-tip">选中时间线上的片段</div></div>
+      </div>
+      <div class="pane" id="pane-color"><div id="pColor"></div></div>
+      <div class="pane" id="pane-text"><div id="pText"></div></div>
+      <div class="pane" id="pane-fx"><div id="pFx"></div></div>
+      <div class="pane" id="pane-ai">
+        <div class="sect">智能工具</div>
+        <div class="btnrow"><button class="btn ghost" id="aiSilence">静音检测</button></div>
+        <div class="btnrow"><button class="btn ghost" id="aiScenes">场景切点</button></div>
+        <div class="btnrow"><button class="btn ghost" id="aiSub">语音转字幕</button></div>
+        <div class="hr"></div>
+        <div class="sect">配音（文字转语音）</div>
+        <textarea id="ttsText" rows="3" placeholder="输入要念的文字"></textarea>
+        <div class="btnrow"><button class="btn gold" id="btnTts">生成配音</button></div>
+        <div class="sect">画布</div>
+        <div id="canvasInfo" style="color:#8b90a0;font-size:12px">—</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 弹窗 -->
+<div id="mask">
+  <div class="modal">
+    <header><span id="mTitle">标题</span><button class="x" id="mClose">×</button></header>
+    <div class="body" id="mBody"></div>
+    <footer id="mFooter"></footer>
+  </div>
+</div>
+
+<div id="toast"></div>
+<script src="studio.js"></script>
+</body>
+</html>
