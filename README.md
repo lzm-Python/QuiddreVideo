@@ -224,7 +224,7 @@ QuiddreVideo.exe --selftest
 - 加：自检增加"效果矩阵"，9 预设 + 4 转场 + 全参数调色 + 降噪变声逐条渲染校验
 
 
-## 1.5.1 Linux 版 / 网页版
+## 1.6.0 Linux 版 / 网页版
 
 - 加：跨平台内核 `QuiddreCore`（net8.0），复用全部纯逻辑源码，Windows / Linux 一次编译
 - 加：网页版编辑器（`pages/studio.html` / `studio.css` / `studio.js`），素材库、多轨时间线、属性面板、导出、AI 工具全在里面
@@ -239,8 +239,8 @@ QuiddreVideo.exe --selftest
 ### Linux 用法
 
 ```bash
-tar -xzf QuiddreVideo-1.5.1-linux-x64.tar.gz
-cd QuiddreVideo-1.5.1-linux-x64
+tar -xzf QuiddreVideo-1.6.0-linux-x64.tar.gz
+cd QuiddreVideo-1.6.0-linux-x64
 ./install.sh          # 装进应用菜单（可选）
 ./quiddre-video       # 启动：拉起内核 + 打开界面
 ```
