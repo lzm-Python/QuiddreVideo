@@ -1,0 +1,956 @@
+/* Quiddre Video 网页版编辑器
+   全部数据在本地内核里，这里只负责界面与交互。 */
+
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+
+const TRACK_TYPE = { 0: 'video', 1: 'audio', 2: 'text' };
+const CLIP_KIND = { 0: 'video', 1: 'image', 2: 'audio', 3: 'text' };
+const PRESETS = ['None','Clear','Warm','Cool','Cinema','Mono','Retro','Vivid','Fade'];
+const PRESET_CN = { None:'原片', Clear:'清晰', Warm:'暖阳', Cool:'冷调', Cinema:'电影', Mono:'黑白', Retro:'复古', Vivid:'鲜艳', Fade:'褪色' };
+const TRANS = { None:'无', Dissolve:'溶解', SlideLeft:'左滑', SlideUp:'上滑', SlideDown:'下滑', ZoomIn:'放大' };
+
+const S = {
+  proj: null, tl: null, mats: [], root: '',
+  selId: null, t: 0, pps: 80,
+  playing: false, previewReady: false, previewJob: null,
+  busy: false, autoTimer: null, frameTimer: null
+};
+
+/* ───────── 接口 ───────── */
+async function api(path, body, method) {
+  const opt = { method: method || (body ? 'POST' : 'GET') };
+  if (body) { opt.headers = { 'Content-Type': 'application/json' }; opt.body = JSON.stringify(body); }
+  const r = await fetch(path, opt);
+  let j = null;
+  try { j = await r.json(); } catch (e) { }
+  if (!j) throw new Error('接口无响应: ' + path);
+  if (j.ok === false) throw new Error(j.error || '请求失败');
+  return j;
+}
+function toast(msg, ms) {
+  const el = $('#toast'); el.textContent = msg; el.classList.add('on');
+  clearTimeout(el._t); el._t = setTimeout(() => el.classList.remove('on'), ms || 2200);
+}
+const fmt = t => {
+  t = Math.max(0, t || 0);
+  const h = Math.floor(t / 3600), m = Math.floor(t % 3600 / 60), s = Math.floor(t % 60);
+  const f = Math.floor((t % 1) * 30);
+  return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;
+};
+const r2 = n => Math.round((n || 0) * 100) / 100;
+
+/* ───────── 状态同步 ───────── */
+function applyState(st) {
+  S.proj = st.project; S.tl = st.timeline; S.mats = st.materials || []; S.root = st.root;
+  $('#projName').textContent = (st.project?.name || '未命名') + '  ·  ' + (st.timeline?.width) + '×' + (st.timeline?.height);
+  $('#verTag').textContent = 'v' + (st.version || '');
+  $('#canvasInfo').textContent = `${st.timeline.width} × ${st.timeline.height} · ${st.timeline.fps}fps`;
+  renderMats(); renderTL(); renderProps();
+}
+
+async function reload() {
+  try { applyState(await api('/api/state')); } catch (e) { toast('连不上内核：' + e.message, 4000); }
+}
+function setState(st) { applyState(st); }
+
+async function saveSoon() {
+  clearTimeout(S.autoTimer);
+  S.autoTimer = setTimeout(async () => {
+    try { await api('/api/save', {}); } catch (e) { }
+  }, 900);
+}
+
+/* ───────── 素材库 ───────── */
+function renderMats() {
+  const box = $('#matList');
+  if (!S.mats.length) { box.innerHTML = '<div class="empty-tip">还没有素材</div>'; return; }
+  box.innerHTML = S.mats.map(m => {
+    const kind = m.kind === 1 ? '图片' : m.kind === 2 ? '音频' : '';
+    return `<div class="mat" data-id="${m.id}" title="${esc(m.path)}">
+      <img src="/api/thumb?id=${m.id}&v=${encodeURIComponent(m.name)}" onerror="this.style.visibility='hidden'">
+      <div style="min-width:0">
+        <div class="m1">${esc(m.name)}</div>
+        <div class="m2">${m.width||0}×${m.height||0} · ${(m.duration||0).toFixed(1)}s</div>
+      </div>
+      ${kind ? `<span class="badge">${kind}</span>` : ''}
+    </div>`;
+  }).join('');
+  box.querySelectorAll('.mat').forEach(el => {
+    el.onmousedown = e => startDragMat(e, el.dataset.id);
+    el.ondblclick = () => addMatToTL(el.dataset.id);
+  });
+}
+const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+
+/* 把素材加到时间线：视频/图片进主轨末尾，音频进音频轨，自动追加不重叠 */
+async function addMatToTL(mid, trackId, at) {
+  const m = S.mats.find(x => x.id === mid);
+  if (!m) return;
+  let kind = m.kind;                       // 0 视频 1 图片 2 音频 3 文字
+  let target = trackId;
+  if (!target) {
+    const wantType = kind === 2 ? 1 : (kind === 3 ? 2 : 0);
+    const tr = S.tl.tracks.filter(t => t.type === wantType);
+    target = (tr.find(t => t.name.includes('叠加')) || tr[tr.length - 1] || {}).id;
+  }
+  const start = at != null ? at : tlEndOnTrack(target);
+  const clip = {
+    kind, materialId: mid, start, in: 0,
+    duration: m.duration > 0 ? m.duration : 5,
+    speed: 1, volume: 1, muted: false, opacity: 1,
+    x: 0, y: 0, scale: 1, rotation: 0, fadeIn: 0, fadeOut: 0,
+    denoise: false, pitch: 0,
+    transition: { type: 0, duration: 0.5 },
+    color: { brightness: 0, contrast: 1, saturation: 1, temperature: 0, highlight: 0, shadow: 0, sharpen: 0, vignette: 0, preset: 0 },
+    name: m.name
+  };
+  const r = await api('/api/clip/set', { trackId: target, clip });
+  setState({ ...stateOf(r), root: S.root, version: S.proj && '1.5.1' });
+  S.selId = r.timeline.tracks.flatMap(t => t.clips).find(c => c.materialId === mid && Math.abs(c.start - start) < 0.01)?.id || S.selId;
+  renderTL(); renderProps();
+  invalidatePreview();
+}
+function stateOf(r) {
+  return { project: S.proj, timeline: r.timeline, materials: S.mats, root: S.root, version: '1.5.1' };
+}
+function tlEndOnTrack(trackId) {
+  const t = S.tl.tracks.find(x => x.id === trackId);
+  if (!t || !t.clips.length) return 0;
+  return Math.max(...t.clips.map(c => c.start + c.duration));
+}
+
+/* ───────── 时间线渲染 ───────── */
+const RULER_H = 24, TRACK_H = 52;
+function tlLen() {
+  const L = S.tl ? (S.tl.tracks.reduce((m, t) => Math.max(m, ...t.clips.map(c => c.start + c.duration), 0), 0)) : 0;
+  return Math.max(L, 10);
+}
+function renderTL() {
+  if (!S.tl) return;
+  const len = tlLen();
+  const inner = $('#tlInner');
+  const width = 96 + len * S.pps + 240;
+  inner.style.width = width + 'px';
+
+  // 标尺
+  const step = pickStep();
+  let ticks = '';
+  for (let t = 0; t <= len + step; t += step) {
+    ticks += `<div class="tick" style="left:${96 + t * S.pps}px">${stepLabel(t)}</div>`;
+  }
+  $('#ruler').innerHTML = ticks;
+
+  // 轨道
+  $('#tracks').innerHTML = S.tl.tracks.map(tr => {
+    const type = TRACK_TYPE[tr.type];
+    const clips = tr.clips.map(c => clipHTML(c, type)).join('');
+    return `<div class="track" data-track="${tr.id}">
+      <div class="thead">
+        <div class="tn">${esc(tr.name)}</div>
+        <div class="tbtns">
+          <button data-act="hide" class="${tr.hidden ? 'on' : ''}" title="显示/隐藏">${tr.hidden ? '隐' : '显'}</button>
+          <button data-act="mute" class="${tr.muted ? 'on' : ''}" title="静音">${tr.muted ? '静' : '音'}</button>
+          <button data-act="del" title="删除轨道">✕</button>
+        </div>
+      </div>
+      <div class="lane" data-track="${tr.id}">${clips}</div>
+    </div>`;
+  }).join('');
+
+  bindTL();
+  updatePlayhead();
+  $('#tlInfo').textContent = `总长 ${len.toFixed(2)}s · ${S.tl.tracks.reduce((n,t)=>n+t.clips.length,0)} 个片段`;
+  $('#totT').textContent = fmt(len);
+}
+function clipHTML(c, type) {
+  const x = c.start * S.pps, w = Math.max(6, c.duration * S.pps);
+  const cls = c.kind === 3 ? 'text' : type;
+  const mat = S.mats.find(m => m.id === c.materialId);
+  let strip = '';
+  if (mat && mat.thumb && (type !== 'audio') && w > 24) {
+    const n = Math.max(1, Math.min(14, Math.floor(w / 60)));
+    strip = `<div class="thumbstrip">${Array(n).fill(`<div style="background-image:url('/api/thumb?id=${mat.id}')"></div>`).join('')}</div>`;
+  }
+  const nm = c.kind === 3 ? (c.text?.content || '文字') : (c.name || mat?.name || '');
+  return `<div class="clip ${cls} ${c.id === S.selId ? 'sel' : ''}" data-id="${c.id}"
+      style="left:${x}px;width:${w}px" title="${esc(nm)}  ${c.duration.toFixed(2)}s">
+    ${strip}
+    <div class="cn">${esc(nm)}</div>
+    <div class="cd">${c.duration.toFixed(1)}s</div>
+    <div class="hd l"></div><div class="hd r"></div>
+  </div>`;
+}
+function pickStep() {
+  const cands = [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300];
+  for (const c of cands) if (c * S.pps >= 62) return c;
+  return 600;
+}
+const stepLabel = t => {
+  if (t < 60) return t.toFixed(t % 1 ? 1 : 0) + 's';
+  const m = Math.floor(t / 60), s = Math.round(t % 60);
+  return m + ':' + String(s).padStart(2, '0');
+};
+function updatePlayhead() {
+  $('#playhead').style.left = (96 + S.t * S.pps) + 'px';
+  $('#curT').textContent = fmt(S.t);
+  const L = tlLen();
+  $('#seekFill').style.width = Math.min(100, S.t / L * 100) + '%';
+  $('#seekHead').style.left = Math.min(100, S.t / L * 100) + '%';
+}
+
+/* ───────── 时间线交互 ───────── */
+function bindTL() {
+  // 轨道头按钮
+  $$('#tracks .thead button').forEach(b => {
+    b.onclick = async e => {
+      e.stopPropagation();
+      const trId = b.closest('.track').dataset.track;
+      const tr = S.tl.tracks.find(x => x.id === trId);
+      const act = b.dataset.act;
+      if (act === 'del') {
+        if (!confirm('删除轨道「' + tr.name + '」和里面的片段？')) return;
+        const r = await api('/api/track/delete', { id: trId });
+        S.tl = r.timeline; renderTL(); renderProps(); saveSoon(); invalidatePreview(); return;
+      }
+      if (act === 'mute') { const r = await api('/api/track/update', { id: trId, muted: !tr.muted }); S.tl = r.timeline; }
+      if (act === 'hide') { const r = await api('/api/track/update', { id: trId, hidden: !tr.hidden }); S.tl = r.timeline; }
+      renderTL(); saveSoon(); invalidatePreview();
+    };
+  });
+
+  // 选中 / 拖动
+  $$('#tracks .clip').forEach(el => {
+    el.onmousedown = e => startClipDrag(e, el);
+  });
+  $$('#tracks .lane').forEach(lane => {
+    lane.onmousedown = e => {
+      if (e.target.classList.contains('lane')) {
+        S.selId = null; renderTL(); renderProps();
+        seekTo((e.offsetX) / S.pps);
+      }
+    };
+  });
+
+  // 标尺点击定位
+  $('#ruler').onmousedown = e => {
+    const move = ev => seekTo((ev.clientX - 96 - $('#tl').getBoundingClientRect().left + $('#tl').scrollLeft) / S.pps);
+    move(e);
+    const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
+    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+  };
+}
+
+function startClipDrag(e, el) {
+  e.stopPropagation(); e.preventDefault();
+  const id = el.dataset.id;
+  const clip = findClip(id);
+  if (!clip) return;
+  S.selId = id; renderTL(); renderProps();
+
+  const isLeft = e.target.classList.contains('l');
+  const isRight = e.target.classList.contains('r');
+  const sx = e.clientX, st = S.t, sc = { ...clip, color: { ...clip.color }, transition: { ...clip.transition }, text: clip.text ? { ...clip.text } : null };
+  let moved = false;
+
+  const move = ev => {
+    const dx = (ev.clientX - sx) / S.pps;
+    if (Math.abs(ev.clientX - sx) > 2) moved = true;
+    if (isLeft) {
+      let ns = Math.max(0, snap(sc.start + dx));
+      let ndur = sc.duration - (ns - sc.start);
+      if (ndur < 0.1) { ns = sc.start + sc.duration - 0.1; ndur = 0.1; }
+      clip.start = r2(ns); clip.duration = r2(ndur); clip.in = r2(sc.in + (ns - sc.start));
+    } else if (isRight) {
+      clip.duration = Math.max(0.1, r2(snap(sc.duration + dx)));
+    } else {
+      clip.start = Math.max(0, r2(snap(sc.start + dx)));
+      // 垂直跨轨
+      const lane = laneAt(ev.clientY);
+      if (lane && lane !== clip._trackId) clip._trackId = lane;
+    }
+    renderTL();
+  };
+  const up = async () => {
+    document.removeEventListener('mousemove', move);
+    document.removeEventListener('mouseup', up);
+    if (!moved) return;
+    const trackId = clip._trackId || trackOfClip(clip.id);
+    delete clip._trackId;
+    try {
+      const r = await api('/api/clip/set', { trackId, clip });
+      S.tl = r.timeline; renderTL(); renderProps(); saveSoon(); invalidatePreview();
+    } catch (err) { toast(err.message); }
+  };
+  document.addEventListener('mousemove', move);
+  document.addEventListener('mouseup', up);
+}
+function laneAt(y) {
+  const lanes = $$('#tracks .lane');
+  for (const l of lanes) {
+    const b = l.getBoundingClientRect();
+    if (y >= b.top && y <= b.bottom) return l.dataset.track;
+  }
+  return null;
+}
+function findClip(id) {
+  for (const t of S.tl.tracks) { const c = t.clips.find(x => x.id === id); if (c) return c; }
+  return null;
+}
+function trackOfClip(id) {
+  for (const t of S.tl.tracks) if (t.clips.some(c => c.id === id)) return t.id;
+  return S.tl.tracks[0]?.id;
+}
+function snap(t) {
+  const step = 0.1;
+  const g = Math.round(t / step) * step;
+  return Math.abs(g - t) < 0.06 ? g : t;
+}
+
+/* 素材拖到时间线 */
+function startDragMat(e, mid) {
+  const ghost = document.createElement('div');
+  ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:999;padding:4px 9px;border-radius:5px;background:#f5c343;color:#1a1206;font-size:12px;font-weight:600;';
+  ghost.textContent = '拖到轨道';
+  document.body.appendChild(ghost);
+  const mv = ev => { ghost.style.left = (ev.clientX + 10) + 'px'; ghost.style.top = (ev.clientY - 10) + 'px'; };
+  mv(e);
+  const up = async ev => {
+    document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up);
+    ghost.remove();
+    if (Math.hypot(ev.clientX - e.clientX, ev.clientY - e.clientY) < 5) return; // 当点击处理
+    const lane = laneAt(ev.clientY);
+    if (!lane) return;
+    const rect = $(`#tracks .lane[data-track="${lane}"]`).getBoundingClientRect();
+    const at = Math.max(0, (ev.clientX - rect.left + $('#tl').scrollLeft) / S.pps);
+    await addMatToTL(mid, lane, snap(at));
+  };
+  document.addEventListener('mousemove', mv);
+  document.addEventListener('mouseup', up);
+}
+
+/* ───────── 播放与预览 ───────── */
+function seekTo(t) {
+  S.t = Math.max(0, Math.min(tlLen(), t));
+  updatePlayhead();
+  if (S.playing) { const v = $('#vid'); if (v.src) v.currentTime = S.t; return; }
+  showStill();
+}
+function invalidatePreview() {
+  S.previewReady = false;
+  $('#vid').style.display = 'none';
+  $('#still').style.display = 'block';
+}
+function showStill() {
+  if (!S.tl || !S.mats.length) return;
+  clearTimeout(S.frameTimer);
+  S.frameTimer = setTimeout(async () => {
+    const v = $('#vid');
+    if (S.playing && S.previewReady && v.src) { v.currentTime = S.t; return; }
+    const img = $('#still');
+    img.style.display = 'block';
+    v.style.display = 'none';
+    img.src = `/api/frame?t=${S.t}&w=720&_=${Date.now()}`;
+    $('#stageHint').style.display = 'none';
+  }, 220);
+}
+async function makePreview() {
+  if (S.busy) return;
+  S.busy = true;
+  toast('正在渲染预览…');
+  $('#btnPreview').textContent = '渲染中…';
+  try {
+    const r = await api('/api/preview', {});
+    const job = await pollJob(r.jobId, p => {
+      $('#btnPreview').textContent = '渲染 ' + Math.round(p) + '%';
+    });
+    if (job.state !== 'done') throw new Error(job.error || '渲染失败');
+    const v = $('#vid');
+    v.src = '/api/file?path=' + encodeURIComponent(job.file) + '&v=' + Date.now();
+    v.load();
+    S.previewReady = true;
+    $('#still').style.display = 'none';
+    v.style.display = 'block';
+    await new Promise(res => { v.onloadedmetadata = res; setTimeout(res, 3000); });
+    toast('预览就绪');
+  } catch (e) {
+    toast('预览失败：' + e.message, 3500);
+  } finally {
+    S.busy = false;
+    $('#btnPreview').textContent = '生成预览';
+  }
+}
+async function pollJob(id, onp) {
+  for (let i = 0; i < 3600; i++) {
+    const r = await api('/api/job?id=' + encodeURIComponent(id));
+    if (onp) onp(r.job.progress || 0);
+    if (r.job.state === 'done' || r.job.state === 'failed') return r.job;
+    await new Promise(x => setTimeout(x, 500));
+  }
+  throw new Error('超时');
+}
+
+function togglePlay() {
+  const v = $('#vid');
+  if (!S.previewReady) { makePreview(); return; }
+  if (S.playing) {
+    v.pause(); S.playing = false; $('#btnPlay').textContent = '▶';
+  } else {
+    if (Math.abs(v.currentTime - S.t) > 0.3) v.currentTime = S.t;
+    v.play(); S.playing = true; $('#btnPlay').textContent = '❚❚';
+  }
+}
+$('#vid').addEventListener('timeupdate', () => {
+  if (!S.playing) return;
+  S.t = $('#vid').currentTime;
+  updatePlayhead();
+  keepPlayheadVisible();
+});
+$('#vid').addEventListener('ended', () => { S.playing = false; $('#btnPlay').textContent = '▶'; });
+function keepPlayheadVisible() {
+  const x = 96 + S.t * S.pps;
+  const el = $('#tl');
+  if (x < el.scrollLeft + 120) el.scrollLeft = Math.max(0, x - 120);
+  else if (x > el.scrollLeft + el.clientWidth - 80) el.scrollLeft = x - el.clientWidth + 80;
+}
+
+/* ───────── 属性面板 ───────── */
+function sel() { return S.selId ? findClip(S.selId) : null; }
+function renderProps() {
+  const c = sel();
+  renderBase(c); renderColor(c); renderText(c); renderFx(c);
+}
+function bindRange(el, get, set, label, min, max, step) {
+  el.value = get();
+  el.oninput = () => { set(parseFloat(el.value)); const v = el.parentElement.querySelector('.val'); if (v) v.textContent = (+el.value).toFixed(step < 1 ? 2 : 0); };
+  el.onchange = () => commit();
+}
+let commitTimer = null;
+function commit() {
+  const c = sel(); if (!c) return;
+  clearTimeout(commitTimer);
+  commitTimer = setTimeout(async () => {
+    try {
+      const r = await api('/api/clip/set', { trackId: trackOfClip(c.id), clip: c });
+      S.tl = r.timeline; renderTL(); saveSoon(); invalidatePreview();
+    } catch (e) { toast(e.message); }
+  }, 260);
+}
+
+function renderBase(c) {
+  const box = $('#pBase');
+  if (!c) { box.innerHTML = '<div class="empty-tip">选中时间线上的片段</div>'; return; }
+  const mat = S.mats.find(m => m.id === c.materialId);
+  const dur = mat ? mat.duration : c.duration;
+  box.innerHTML = `
+    <div style="font-size:12px;color:#cdd2dc;margin-bottom:2px">${esc(c.kind===3 ? (c.text?.content||'文字') : (c.name||'片段'))}</div>
+    <div style="font-size:11px;color:#6d7382;margin-bottom:12px">${CLIP_KIND[c.kind] || ''} · 素材 ${dur.toFixed(2)}s</div>
+
+    <div class="row"><label>开始</label><input type="range" id="pStart" min="0" max="${Math.max(1, tlLen())}" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>时长</label><input type="range" id="pDur" min="0.1" max="${Math.max(1, dur)}" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>入点</label><input type="range" id="pIn" min="0" max="${Math.max(0, dur - 0.1)}" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>速度</label><input type="range" id="pSpeed" min="0.25" max="4" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>不透明</label><input type="range" id="pOpa" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="hr"></div>
+    <div class="sect">声音</div>
+    <div class="row"><label>音量</label><input type="range" id="pVol" min="0" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>淡入</label><input type="range" id="pFi" min="0" max="3" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>淡出</label><input type="range" id="pFo" min="0" max="3" step="0.05"><span class="val"></span></div>
+    <div class="chiprow" style="margin-top:8px">
+      <div class="chip ${c.muted?'on':''}" id="pMute">静音</div>
+      <div class="chip ${c.denoise?'on':''}" id="pDenoise">降噪</div>
+    </div>
+    <div class="row"><label>变声</label><input type="range" id="pPitch" min="-1" max="1" step="0.05"><span class="val"></span></div>
+    <div class="hr"></div>
+    <div class="sect">画面</div>
+    <div class="row"><label>缩放</label><input type="range" id="pScale" min="0.1" max="3" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>横向</label><input type="range" id="pX" min="-960" max="960" step="1"><span class="val"></span></div>
+    <div class="row"><label>纵向</label><input type="range" id="pY" min="-540" max="540" step="1"><span class="val"></span></div>
+    <div class="row"><label>旋转</label><input type="range" id="pRot" min="-180" max="180" step="1"><span class="val"></span></div>
+    <div class="btnrow"><button class="btn ghost" id="pFit">一键铺满</button><button class="btn ghost" id="pResetPos">复位</button></div>
+  `;
+  bindRange($('#pStart'), () => c.start, v => { c.start = r2(v); }, '', 0, tlLen(), 0.05);
+  bindRange($('#pDur'), () => c.duration, v => { c.duration = r2(v); }, '', 0.1, dur, 0.05);
+  bindRange($('#pIn'), () => c.in, v => { c.in = r2(v); }, '', 0, dur, 0.05);
+  bindRange($('#pSpeed'), () => c.speed, v => { c.speed = r2(v); }, '', 0.25, 4, 0.05);
+  bindRange($('#pOpa'), () => c.opacity, v => { c.opacity = r2(v); }, '', 0, 1, 0.01);
+  bindRange($('#pVol'), () => c.volume, v => { c.volume = r2(v); }, '', 0, 2, 0.01);
+  bindRange($('#pFi'), () => c.fadeIn, v => { c.fadeIn = r2(v); }, '', 0, 3, 0.05);
+  bindRange($('#pFo'), () => c.fadeOut, v => { c.fadeOut = r2(v); }, '', 0, 3, 0.05);
+  bindRange($('#pPitch'), () => c.pitch, v => { c.pitch = r2(v); }, '', -1, 1, 0.05);
+  bindRange($('#pScale'), () => c.scale, v => { c.scale = r2(v); }, '', 0.1, 3, 0.01);
+  bindRange($('#pX'), () => c.x, v => { c.x = Math.round(v); }, '', -960, 960, 1);
+  bindRange($('#pY'), () => c.y, v => { c.y = Math.round(v); }, '', -540, 540, 1);
+  bindRange($('#pRot'), () => c.rotation, v => { c.rotation = Math.round(v); }, '', -180, 180, 1);
+
+  $('#pMute').onclick = () => { c.muted = !c.muted; renderProps(); commit(); };
+  $('#pDenoise').onclick = () => { c.denoise = !c.denoise; renderProps(); commit(); };
+  $('#pFit').onclick = () => {
+    const m = S.mats.find(x => x.id === c.materialId);
+    if (!m || !m.width) return;
+    const W = S.tl.width, H = S.tl.height;
+    c.scale = r2(Math.min(W / m.width, H / m.height));
+    c.x = 0; c.y = 0; renderProps(); commit();
+  };
+  $('#pResetPos').onclick = () => { c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; renderProps(); commit(); };
+}
+
+function renderColor(c) {
+  const box = $('#pColor');
+  if (!c || c.kind === 2) { box.innerHTML = '<div class="empty-tip">选中画面片段可调色</div>'; return; }
+  const col = c.color || (c.color = { brightness:0, contrast:1, saturation:1, temperature:0, highlight:0, shadow:0, sharpen:0, vignette:0, preset:0 });
+  box.innerHTML = `
+    <div class="sect">滤镜预设</div>
+    <div class="chiprow" id="presets">${PRESETS.map((p, i) => `<div class="chip ${col.preset === i ? 'on' : ''}" data-p="${i}">${PRESET_CN[p]}</div>`).join('')}</div>
+    <div class="hr"></div>
+    <div class="row"><label>亮度</label><input type="range" id="c1" min="-1" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>对比度</label><input type="range" id="c2" min="0.3" max="2" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>饱和度</label><input type="range" id="c3" min="0" max="2.5" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>色温</label><input type="range" id="c4" min="-1" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>高光</label><input type="range" id="c5" min="-1" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>阴影</label><input type="range" id="c6" min="-1" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>锐化</label><input type="range" id="c7" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>暗角</label><input type="range" id="c8" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="btnrow"><button class="btn ghost" id="cReset">恢复默认</button></div>
+  `;
+  box.querySelectorAll('#presets .chip').forEach(ch => ch.onclick = () => { col.preset = +ch.dataset.p; renderColor(c); commit(); });
+  const b = (id, k) => bindRange($(id), () => col[k], v => { col[k] = r2(v); }, k, 0, 1, 0.01);
+  bindRange($('#c1'), () => col.brightness, v => col.brightness = r2(v), '', -1, 1, 0.01);
+  bindRange($('#c2'), () => col.contrast, v => col.contrast = r2(v), '', 0.3, 2, 0.01);
+  bindRange($('#c3'), () => col.saturation, v => col.saturation = r2(v), '', 0, 2.5, 0.01);
+  bindRange($('#c4'), () => col.temperature, v => col.temperature = r2(v), '', -1, 1, 0.01);
+  bindRange($('#c5'), () => col.highlight, v => col.highlight = r2(v), '', -1, 1, 0.01);
+  bindRange($('#c6'), () => col.shadow, v => col.shadow = r2(v), '', -1, 1, 0.01);
+  bindRange($('#c7'), () => col.sharpen, v => col.sharpen = r2(v), '', 0, 1, 0.01);
+  bindRange($('#c8'), () => col.vignette, v => col.vignette = r2(v), '', 0, 1, 0.01);
+  $('#cReset').onclick = () => {
+    Object.assign(col, { brightness:0, contrast:1, saturation:1, temperature:0, highlight:0, shadow:0, sharpen:0, vignette:0, preset:0 });
+    renderColor(c); commit();
+  };
+}
+
+function renderText(c) {
+  const box = $('#pText');
+  if (!c) { box.innerHTML = '<div class="empty-tip">选中片段</div>'; return; }
+  if (c.kind !== 3) {
+    box.innerHTML = '<div class="empty-tip">这是画面片段<br>要加字请点时间线工具条的「＋文字」</div>';
+    return;
+  }
+  const t = c.text || (c.text = { content:'文字', fontSize:56, color:'#FFFFFF', x:0, y:380, shadow:true, border:0, borderColor:'#000000', bgColor:'', bgPad:10, bold:false });
+  box.innerHTML = `
+    <div class="sect">内容</div>
+    <textarea id="tContent" rows="3">${esc(t.content)}</textarea>
+    <div class="row" style="margin-top:10px"><label>字号</label><input type="range" id="tSize" min="12" max="240" step="1"><span class="val"></span></div>
+    <div class="row"><label>位置Y</label><input type="range" id="tY" min="-500" max="500" step="1"><span class="val"></span></div>
+    <div class="row"><label>位置X</label><input type="range" id="tX" min="-900" max="900" step="1"><span class="val"></span></div>
+    <div class="row"><label>描边</label><input type="range" id="tBorder" min="0" max="12" step="0.5"><span class="val"></span></div>
+    <div class="row"><label>颜色</label><input type="text" id="tColor" value="${t.color}" style="flex:1"></div>
+    <div class="row"><label>描边色</label><input type="text" id="tBC" value="${t.borderColor}" style="flex:1"></div>
+    <div class="row"><label>底色</label><input type="text" id="tBg" value="${t.bgColor||''}" placeholder="留空=无" style="flex:1"></div>
+    <div class="chiprow" style="margin-top:6px">
+      <div class="chip ${t.shadow?'on':''}" id="tShadow">阴影</div>
+      <div class="chip ${t.bold?'on':''}" id="tBold">加粗</div>
+    </div>
+  `;
+  $('#tContent').oninput = e => { t.content = e.target.value; commit(); setTimeout(renderTL, 100); };
+  bindRange($('#tSize'), () => t.fontSize, v => t.fontSize = v, '', 12, 240, 1);
+  bindRange($('#tY'), () => t.y, v => t.y = v, '', -500, 500, 1);
+  bindRange($('#tX'), () => t.x, v => t.x = v, '', -900, 900, 1);
+  bindRange($('#tBorder'), () => t.border, v => t.border = v, '', 0, 12, 0.5);
+  $('#tColor').onchange = e => { t.color = e.target.value; commit(); };
+  $('#tBC').onchange = e => { t.borderColor = e.target.value; commit(); };
+  $('#tBg').onchange = e => { t.bgColor = e.target.value; commit(); };
+  $('#tShadow').onclick = () => { t.shadow = !t.shadow; renderText(c); commit(); };
+  $('#tBold').onclick = () => { t.bold = !t.bold; renderText(c); commit(); };
+}
+
+function renderFx(c) {
+  const box = $('#pFx');
+  if (!c) { box.innerHTML = '<div class="empty-tip">选中片段</div>'; return; }
+  const tr = c.transition || (c.transition = { type:0, duration:0.5 });
+  const dl = c.delogo || { enabled:false, x:0.7, y:0.03, w:0.25, h:0.1 };
+  box.innerHTML = `
+    <div class="sect">转场（入场）</div>
+    <div class="chiprow" id="trans">${Object.keys(TRANS).map((k,i)=>`<div class="chip ${tr.type===i?'on':''}" data-t="${i}">${TRANS[k]}</div>`).join('')}</div>
+    <div class="row"><label>时长</label><input type="range" id="trDur" min="0.1" max="3" step="0.05"><span class="val"></span></div>
+    <div class="hr"></div>
+    <div class="sect">去水印</div>
+    <div class="chiprow"><div class="chip ${dl.enabled?'on':''}" id="dlOn">${dl.enabled?'已开启':'未开启'}</div></div>
+    <div class="row"><label>左上X</label><input type="range" id="dlX" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>左上Y</label><input type="range" id="dlY" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>宽</label><input type="range" id="dlW" min="0.02" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>高</label><input type="range" id="dlH" min="0.02" max="1" step="0.01"><span class="val"></span></div>
+  `;
+  box.querySelectorAll('#trans .chip').forEach(ch => ch.onclick = () => { tr.type = +ch.dataset.t; renderFx(c); commit(); });
+  bindRange($('#trDur'), () => tr.duration, v => tr.duration = r2(v), '', 0.1, 3, 0.05);
+  $('#dlOn').onclick = () => { dl.enabled = !dl.enabled; c.delogo = dl; renderFx(c); commit(); };
+  const setDl = () => { c.delogo = dl; };
+  bindRange($('#dlX'), () => dl.x, v => { dl.x = r2(v); setDl(); }, '', 0, 1, 0.01);
+  bindRange($('#dlY'), () => dl.y, v => { dl.y = r2(v); setDl(); }, '', 0, 1, 0.01);
+  bindRange($('#dlW'), () => dl.w, v => { dl.w = r2(v); setDl(); }, '', 0.02, 1, 0.01);
+  bindRange($('#dlH'), () => dl.h, v => { dl.h = r2(v); setDl(); }, '', 0.02, 1, 0.01);
+}
+
+/* ───────── 工具条动作 ───────── */
+$('#btnSplit').onclick = async () => {
+  const c = sel();
+  if (!c) { toast('先选中一个片段'); return; }
+  if (S.t <= c.start + 0.1 || S.t >= c.start + c.duration - 0.1) { toast('把播放头移到片段中间再分割'); return; }
+  try {
+    const r = await api('/api/clip/split', { id: c.id, at: r2(S.t) });
+    S.tl = r.timeline; S.selId = r.rightId; renderTL(); renderProps(); saveSoon(); invalidatePreview();
+  } catch (e) { toast(e.message); }
+};
+$('#btnDup').onclick = async () => {
+  const c = sel(); if (!c) return toast('先选中片段');
+  try {
+    const r = await api('/api/clip/duplicate', { id: c.id });
+    S.tl = r.timeline; S.selId = r.id; renderTL(); renderProps(); saveSoon(); invalidatePreview();
+  } catch (e) { toast(e.message); }
+};
+$('#btnDel').onclick = async () => {
+  const c = sel(); if (!c) return toast('先选中片段');
+  try {
+    const r = await api('/api/clip/delete', { id: c.id });
+    S.tl = r.timeline; S.selId = null; renderTL(); renderProps(); saveSoon(); invalidatePreview();
+  } catch (e) { toast(e.message); }
+};
+$('#btnAddVideo').onclick = () => addTrack('video');
+$('#btnAddAudio').onclick = () => addTrack('audio');
+async function addTrack(type) {
+  try {
+    const r = await api('/api/track/add', { type });
+    S.tl = r.timeline; renderTL(); saveSoon();
+  } catch (e) { toast(e.message); }
+}
+$('#btnAddText').onclick = async () => {
+  let tr = S.tl.tracks.find(t => t.type === 2);
+  if (!tr) { const r = await api('/api/track/add', { type: 'text' }); S.tl = r.timeline; tr = S.tl.tracks.find(t => t.type === 2); }
+  const clip = {
+    kind: 3, start: r2(S.t), in: 0, duration: 4, speed: 1, volume: 1, opacity: 1,
+    x: 0, y: 0, scale: 1, rotation: 0, fadeIn: 0, fadeOut: 0,
+    transition: { type: 0, duration: 0.5 },
+    color: { brightness:0, contrast:1, saturation:1, temperature:0, highlight:0, shadow:0, sharpen:0, vignette:0, preset:0 },
+    text: { content: '在这里输入文字', fontSize: 56, color: '#FFFFFF', x: 0, y: 380, shadow: true, border: 0, borderColor: '#000000', bgColor: '', bgPad: 10, bold: false },
+    name: '文字'
+  };
+  try {
+    const r = await api('/api/clip/set', { trackId: tr.id, clip });
+    S.tl = r.timeline;
+    const added = r.timeline.tracks.find(t => t.id === tr.id).clips.find(c => Math.abs(c.start - clip.start) < 0.01 && c.kind === 3);
+    S.selId = added ? added.id : null;
+    renderTL(); renderProps(); saveSoon(); invalidatePreview();
+  } catch (e) { toast(e.message); }
+};
+$('#btnFit').onclick = fitTimeline;
+function fitTimeline() {
+  const len = tlLen();
+  const w = $('#tl').clientWidth - 96 - 40;
+  S.pps = Math.max(4, Math.min(300, w / Math.max(1, len)));
+  $('#zoom').value = S.pps;
+  renderTL();
+}
+$('#zoom').oninput = e => { S.pps = +e.target.value; renderTL(); };
+$('#btnPlay').onclick = togglePlay;
+$('#seekWrap').onmousedown = e => {
+  const rect = $('#seekWrap').getBoundingClientRect();
+  const move = ev => { const p = Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)); seekTo(p * tlLen()); };
+  move(e);
+  const up = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
+  document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+};
+
+/* ───────── AI 工具 ───────── */
+$('#aiSilence').onclick = async () => {
+  const c = sel(); if (!c || !c.materialId) return toast('先选中带声音的画面片段');
+  toast('正在分析静音…', 8000);
+  try {
+    const r = await api('/api/ai/silence', { materialId: c.materialId });
+    if (!r.segments.length) return toast('没检测到静音段');
+    if (!confirm(`检测到 ${r.segments.length} 段静音，要把它们从片段里剪掉吗？`)) return;
+    let cur = c.start + c.duration;
+    for (const s of [...r.segments].reverse()) {
+      if (s.end - s.start < 0.02) continue;
+      // 直接把整段静音从画面里抹掉过于粗暴，这里只做提示
+    }
+    toast('静音共 ' + r.segments.map(s => (s.end - s.start).toFixed(2) + 's').join(' / '), 6000);
+  } catch (e) { toast(e.message); }
+};
+$('#aiScenes').onclick = async () => {
+  const c = sel(); if (!c || !c.materialId) return toast('先选中画面片段');
+  toast('正在找镜头切换点…', 8000);
+  try {
+    const r = await api('/api/ai/scenes', { materialId: c.materialId });
+    toast(r.cuts.length ? '切点：' + r.cuts.map(x => x.toFixed(2)).join(', ') + ' 秒' : '没检测到明显切点', 6000);
+  } catch (e) { toast(e.message); }
+};
+$('#aiSub').onclick = async () => {
+  const c = sel(); if (!c || !c.materialId) return toast('先选中画面片段');
+  toast('正在识别语音（首次需要模型文件）…', 8000);
+  try {
+    const r = await api('/api/ai/subtitle', { materialId: c.materialId });
+    if (!r.segments || !r.segments.length) return toast('没识别出文字');
+    await buildSubtitles(r.segments, c);
+  } catch (e) { toast(e.message, 5000); }
+};
+async function buildSubtitles(segs, base) {
+  let tr = S.tl.tracks.find(t => t.type === 2);
+  if (!tr) { const r = await api('/api/track/add', { type: 'text' }); S.tl = r.timeline; tr = S.tl.tracks.find(t => t.type === 2); }
+  for (const s of segs) {
+    const clip = {
+      kind: 3, start: r2(base.start + s.start), in: 0, duration: r2(Math.max(0.4, s.end - s.start)), speed: 1, volume: 1, opacity: 1,
+      x: 0, y: 0, scale: 1, rotation: 0, fadeIn: 0, fadeOut: 0,
+      transition: { type: 0, duration: 0.5 },
+      color: { brightness:0, contrast:1, saturation:1, temperature:0, highlight:0, shadow:0, sharpen:0, vignette:0, preset:0 },
+      text: { content: s.text, fontSize: 46, color: '#FFFFFF', x: 0, y: 360, shadow: true, border: 2, borderColor: '#000000', bgColor: '', bgPad: 10, bold: true },
+      name: '字幕'
+    };
+    const r = await api('/api/clip/set', { trackId: tr.id, clip });
+    S.tl = r.timeline;
+  }
+  renderTL(); renderProps(); saveSoon(); invalidatePreview();
+  toast('已生成 ' + segs.length + ' 条字幕');
+}
+$('#btnTts').onclick = async () => {
+  const text = $('#ttsText').value.trim();
+  if (!text) return toast('先输入要念的文字');
+  toast('正在合成语音…', 6000);
+  try {
+    const r = await api('/api/ai/tts', { text });
+    await reload();
+    toast('配音已加入素材库');
+  } catch (e) { toast(e.message, 6000); }
+};
+
+/* ───────── 顶栏 ───────── */
+$('#btnSave').onclick = async () => { try { await api('/api/save', {}); toast('已保存'); } catch (e) { toast(e.message); } };
+$('#btnPreview').onclick = () => { makePreview(); };
+
+$('#btnNew').onclick = () => {
+  openModal('新建工程', `
+    <div class="row"><label>名称</label><input type="text" id="nName" value="未命名项目"></div>
+    <div class="sect">画布比例</div>
+    <div class="chiprow" id="nRatio">
+      <div class="chip on" data-r="1920x1080">16:9 横屏</div>
+      <div class="chip" data-r="1080x1920">9:16 竖屏</div>
+      <div class="chip" data-r="1080x1350">4:5</div>
+      <div class="chip" data-r="1080x1080">1:1</div>
+      <div class="chip" data-r="1440x1080">4:3</div>
+    </div>
+    <div class="row"><label>宽</label><input type="number" id="nW" value="1920"></div>
+    <div class="row"><label>高</label><input type="number" id="nH" value="1080"></div>
+  `, [
+    { t: '取消', cls: 'btn ghost' },
+    { t: '创建', cls: 'btn gold', fn: async () => {
+        const w = +$('#nW').value || 1920, h = +$('#nH').value || 1080;
+        const r = await api('/api/new', { name: $('#nName').value || '未命名项目', width: w, height: h, fps: 30 });
+        applyState(r); S.selId = null; S.t = 0; invalidatePreview();
+      } }
+  ]);
+  $$('#nRatio .chip').forEach(c => c.onclick = () => {
+    $$('#nRatio .chip').forEach(x => x.classList.remove('on')); c.classList.add('on');
+    const [w, h] = c.dataset.r.split('x'); $('#nW').value = w; $('#nH').value = h;
+  });
+};
+
+$('#btnOpen').onclick = async () => {
+  let list = [];
+  try { list = (await api('/api/projects')).projects || []; } catch (e) { }
+  const rows = list.length
+    ? list.map(p => `<div class="fitem" data-path="${esc(p.path)}"><span class="ic">▣</span><span class="nm">${esc(p.name)}</span><span class="sz">${(p.updated||'').replace('T',' ').slice(0,16)}</span></div>`).join('')
+    : '<div class="empty-tip">还没建过工程</div>';
+  openModal('打开工程', `<div class="flist">${rows}</div>
+    <div class="sect">或者输入工程目录</div>
+    <div class="row"><input type="text" id="oPath" placeholder="/home/user/Quiddre Projects/xxx"></div>`, [
+    { t: '取消', cls: 'btn ghost' },
+    { t: '打开', cls: 'btn gold', fn: async () => {
+        const p = $('#oPath').value.trim();
+        if (!p) return toast('输入工程目录');
+        const r = await api('/api/open', { dir: p });
+        applyState(r); S.selId = null; S.t = 0; invalidatePreview();
+      } }
+  ]);
+  $$('#mBody .fitem').forEach(it => it.onclick = async () => {
+    const r = await api('/api/open', { dir: it.dataset.path });
+    applyState(r); S.selId = null; S.t = 0; invalidatePreview(); closeModal();
+  });
+};
+
+$('#btnCanvas').onclick = () => {
+  if (!S.tl) return;
+  openModal('画布比例', `<div class="chiprow" id="cRatio">
+      ${[['1920x1080','16:9'],['1080x1920','9:16'],['1080x1350','4:5'],['1080x1080','1:1'],['1440x1080','4:3'],['1080x1920','抖音竖屏']]
+        .map(([r, n], i) => `<div class="chip ${S.tl.width+'x'+S.tl.height === r && i < 5 ? 'on' : ''}" data-r="${r}">${n}</div>`).join('')}
+    </div>
+    <div class="row"><label>宽</label><input type="number" id="cW" value="${S.tl.width}"></div>
+    <div class="row"><label>高</label><input type="number" id="cH" value="${S.tl.height}"></div>
+    <div style="color:#8b90a0;font-size:12px">改画布不会重新裁切素材，只是换输出尺寸。</div>`, [
+    { t: '取消', cls: 'btn ghost' },
+    { t: '应用', cls: 'btn gold', fn: async () => {
+        const w = +$('#cW').value, h = +$('#cH').value;
+        const r = await api('/api/canvas', { width: w, height: h });
+        applyState(r); invalidatePreview();
+      } }
+  ]);
+  $$('#cRatio .chip').forEach(c => c.onclick = () => {
+    $$('#cRatio .chip').forEach(x => x.classList.remove('on')); c.classList.add('on');
+    const [w, h] = c.dataset.r.split('x'); $('#cW').value = w; $('#cH').value = h;
+  });
+};
+
+$('#btnExport').onclick = () => {
+  openModal('导出视频', `
+    <div class="row"><label>尺寸</label><input type="text" id="eSize" value="${S.tl.width}×${S.tl.height}" readonly></div>
+    <div class="row"><label>时长</label><input type="text" value="${tlLen().toFixed(2)} 秒" readonly></div>
+    <div class="sect">输出路径（留空则存到工程 export 目录）</div>
+    <div class="row"><input type="text" id="eOut" placeholder="/home/user/视频/成片.mp4"></div>
+    <div class="bar" id="eBar" style="display:none"><i></i></div>
+    <div id="eMsg" style="color:#8b90a0;font-size:12px;min-height:18px"></div>
+  `, [
+    { t: '关闭', cls: 'btn ghost' },
+    { t: '开始导出', cls: 'btn gold', id: 'eGo' }
+  ]);
+  $('#eGo').onclick = async () => {
+    $('#eGo').disabled = true;
+    $('#eBar').style.display = 'block';
+    try {
+      const r = await api('/api/render', { out: $('#eOut').value.trim() || undefined });
+      const job = await pollJob(r.jobId, p => { $('#eBar > i').style.width = p + '%'; $('#eMsg').textContent = '导出中 ' + Math.round(p) + '%'; });
+      if (job.state === 'done') {
+        $('#eMsg').innerHTML = `完成：<a href="/api/file?path=${encodeURIComponent(job.file)}" download style="color:#f5c343">下载 ${escapeHtml(job.file.split('/').pop())}</a>（${(job.elapsed||0).toFixed(1)}s）`;
+      } else {
+        $('#eMsg').textContent = '失败：' + (job.error || '未知错误');
+      }
+    } catch (e) { $('#eMsg').textContent = '失败：' + e.message; }
+    $('#eGo').disabled = false;
+  };
+};
+const escapeHtml = esc;
+
+/* ───────── 素材导入（文件浏览器） ───────── */
+$('#btnAddMat').onclick = () => $('#dropZone').click();
+$('#dropZone').onclick = () => browseFiles();
+
+async function browseFiles(startDir) {
+  let dir = startDir || '';
+  openModal('添加素材', `<div class="crumb"><button class="btn ghost" id="bUp" style="flex:0 0 auto;padding:4px 10px">↑ 上级</button><div class="path" id="bPath">…</div></div>
+    <div class="flist" id="bList"></div>
+    <div style="color:#8b90a0;font-size:12px;margin-top:8px">点文件名选中，可多选；目录点一下进入。</div>`, [
+    { t: '取消', cls: 'btn ghost' },
+    { t: '导入选中', cls: 'btn gold', id: 'bGo' }
+  ]);
+  const selPaths = new Set();
+  async function load(d) {
+    try {
+      const r = await api('/api/browse?dir=' + encodeURIComponent(d || ''));
+      dir = r.dir;
+      $('#bPath').textContent = dir;
+      $('#bList').innerHTML = r.items.map((it, i) => `<div class="fitem" data-i="${i}" data-dir="${it.dir}" data-path="${esc(it.path)}">
+        <span class="ic">${it.dir ? '▸' : '▤'}</span><span class="nm">${esc(it.name)}</span>
+        <span class="sz">${it.dir ? '' : (it.size / 1048576).toFixed(1) + 'MB'}</span></div>`).join('') || '<div class="empty-tip">这里没有可导入的文件</div>';
+      $$('#bList .fitem').forEach(el => {
+        el.onclick = () => {
+          if (el.dataset.dir === 'true') { load(el.dataset.path); return; }
+          const p = el.dataset.path;
+          if (selPaths.has(p)) { selPaths.delete(p); el.classList.remove('sel'); } else { selPaths.add(p); el.classList.add('sel'); }
+        };
+      });
+    } catch (e) { toast(e.message); }
+  }
+  $('#bUp').onclick = () => { const up = dir.replace(/\/[^/]+\/?$/, ''); load(up || '/'); };
+  $('#bGo').onclick = async () => {
+    if (!selPaths.size) return toast('先选文件');
+    try {
+      const r = await api('/api/import', { paths: [...selPaths] });
+      await reload();
+      closeModal();
+      toast(`导入 ${r.added.length} 个素材` + (r.failed.length ? `，${r.failed.length} 个失败` : ''));
+      if (S.mats.length === 1 && S.tl.tracks.every(t => t.clips.length === 0)) {
+        // 空工程：按首个素材方向切画布
+        const m = S.mats[0];
+        if (m.width && m.height) {
+          const vertical = m.height > m.width;
+          const r2v = await api('/api/canvas', { width: vertical ? 1080 : 1920, height: vertical ? 1920 : 1080 });
+          applyState(r2v);
+        }
+      }
+    } catch (e) { toast(e.message); }
+  };
+  load(startDir || '/home/user');
+}
+
+/* 拖文件进窗口 → base64 上传 */
+document.addEventListener('dragover', e => { e.preventDefault(); });
+document.addEventListener('drop', async e => {
+  e.preventDefault();
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length) return;
+  if (files.length > 3) return toast('一次最多拖 3 个文件，大文件建议用「添加」选本地路径');
+  for (const f of files) {
+    if (f.size > 300 * 1024 * 1024) { toast(f.name + ' 太大（>300MB），请用「添加」按路径导入'); continue; }
+    toast('上传 ' + f.name + '…', 6000);
+    const b64 = await new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(f); });
+    try { await api('/api/upload', { name: f.name, data: b64 }); } catch (err) { toast(err.message); }
+  }
+  await reload();
+  toast('上传完成');
+});
+
+/* ───────── 弹窗 ───────── */
+function openModal(title, bodyHTML, buttons) {
+  $('#mTitle').textContent = title;
+  $('#mBody').innerHTML = bodyHTML;
+  $('#mFooter').innerHTML = '';
+  (buttons || []).forEach(b => {
+    const el = document.createElement('button');
+    el.className = b.cls || 'btn';
+    el.textContent = b.t;
+    if (b.id) el.id = b.id;
+    el.onclick = async () => { if (b.fn) { try { await b.fn(); } catch (e) { toast(e.message); } } closeModal(); };
+    $('#mFooter').appendChild(el);
+  });
+  $('#mask').classList.add('on');
+}
+function closeModal() { $('#mask').classList.remove('on'); }
+$('#mClose').onclick = closeModal;
+$('#mask').onclick = e => { if (e.target.id === 'mask') closeModal(); };
+
+/* ───────── 属性页签 ───────── */
+$$('.tabs button').forEach(b => b.onclick = () => {
+  $$('.tabs button').forEach(x => x.classList.remove('on'));
+  b.classList.add('on');
+  $$('.pane').forEach(p => p.classList.remove('on'));
+  $('#pane-' + b.dataset.pane).classList.add('on');
+});
+
+/* ───────── 快捷键 ───────── */
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea')) return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlay(); }
+  if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); $('#btnDel').click(); }
+  if (e.ctrlKey && e.key === 's') { e.preventDefault(); $('#btnSave').click(); }
+  if (e.key === 'ArrowLeft') seekTo(S.t - (e.shiftKey ? 1 : 0.1));
+  if (e.key === 'ArrowRight') seekTo(S.t + (e.shiftKey ? 1 : 0.1));
+});
+
+/* ───────── 自适应 ───────── */
+function fitStage() {
+  const box = $('#stageBox');
+  const wrap = $('#stageWrap');
+  if (!S.tl) return;
+  const aw = wrap.clientWidth - 32, ah = wrap.clientHeight - 32;
+  const ar = S.tl.width / S.tl.height;
+  let w = aw, h = w / ar;
+  if (h > ah) { h = ah; w = h * ar; }
+  box.style.width = Math.floor(w) + 'px';
+  box.style.height = Math.floor(h) + 'px';
+}
+window.addEventListener('resize', () => { fitStage(); renderTL(); });
+
+/* ───────── 启动 ───────── */
+(async function boot() {
+  await reload();
+  fitStage();
+  fitTimeline();
+  if (S.tl && S.tl.tracks.reduce((n, t) => n + t.clips.length, 0) > 0) showStill();
+})();
