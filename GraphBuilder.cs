@@ -48,7 +48,7 @@ namespace Quiddre
         }
 
         public static RenderPlan Build(ProjectContext ctx, double t0, double t1, int outW, int outH,
-            bool preview, string outputPath, string workDir)
+            bool preview, string outputPath, string workDir, bool still = false)
         {
             var doc = ctx.Timeline;
             var plan = new RenderPlan { Duration = Math.Max(0.05, t1 - t0) };
@@ -173,10 +173,23 @@ namespace Quiddre
                     fadeIn = Math.Max(fadeIn, transDur * 0.45);
                 if (tr.Type == TransitionType.ZoomIn)
                     fadeIn = Math.Max(fadeIn, transDur);
+                // 抽帧/局部渲染时 t0 > 0，淡入淡出要按"还剩多少"重算，st 不能给负数
+                // 单帧图不套淡入淡出：静帧是用来定位画面的，全黑没法看
+                if (still) fadeIn = 0;
                 if (fadeIn > 0.01)
-                    sb.Append($",fade=t=in:st={N(vc.vs - t0)}:d={N(fadeIn)}:alpha=1");
-                if (clip.FadeOut > 0.01)
-                    sb.Append($",fade=t=out:st={N(vc.ve - t0 - clip.FadeOut)}:d={N(clip.FadeOut)}:alpha=1");
+                {
+                    var st = clip.Start - t0;
+                    var d = fadeIn;
+                    if (st < 0) { d += st; st = 0; }
+                    if (d > 0.01) sb.Append($",fade=t=in:st={N(st)}:d={N(d)}:alpha=1");
+                }
+                if (!still && clip.FadeOut > 0.01)
+                {
+                    var st = clip.End - t0 - clip.FadeOut;
+                    var d = clip.FadeOut;
+                    if (st < 0) { d += st; st = 0; }
+                    if (d > 0.01) sb.Append($",fade=t=out:st={N(st)}:d={N(d)}:alpha=1");
+                }
                 var op = Math.Max(0.0, Math.Min(1.0, clip.Opacity));
                 if (op < 0.999) sb.Append($",colorchannelmixer=aa={N(op)}");
 
@@ -191,7 +204,7 @@ namespace Quiddre
                 string yExpr = $"(main_h-overlay_h)/2+{oy}";
                 if (transDur > 0.02)
                 {
-                    var ts = vc.vs - t0;
+                    var ts = clip.Start - t0;
                     switch (tr.Type)
                     {
                         case TransitionType.SlideLeft:
@@ -246,7 +259,8 @@ namespace Quiddre
 
             // ---- 音频 ----
             var audioLabels = new List<string>();
-            foreach (var ac in audioClips.OrderBy(a => a.clip.Start))
+            // 只出单帧图时（still）完全不做音频链，否则 ffmpeg 会报 "unconnected output"
+            foreach (var ac in still ? Enumerable.Empty<(int input, Clip clip, double vs, double ve)>() : audioClips.OrderBy(a => a.clip.Start))
             {
                 var clip = ac.clip;
                 var sb = new StringBuilder();
@@ -302,7 +316,14 @@ namespace Quiddre
             args.Add("-filter_complex");
             args.Add(string.Join(";", filters));
             args.Add("-map"); args.Add("[" + cur + "]");
-            if (plan.HasAudio) { args.Add("-map"); args.Add("[aout]"); }
+            if (plan.HasAudio && !still) { args.Add("-map"); args.Add("[aout]"); }
+
+            if (still)
+            {
+                // 只出一张图（预览抽帧用），编码器交给 ffmpeg 按扩展名自动选
+                args.AddRange(new[] { "-frames:v", "1", "-update", "1", "-y", outputPath });
+                return plan;
+            }
 
             if (preview)
                 args.AddRange(new[] { "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "60" });
