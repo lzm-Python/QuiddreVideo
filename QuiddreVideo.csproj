@@ -45,9 +45,17 @@
     </None>
   </ItemGroup>
 
-  <!-- 接口自带的网页（Agnes 剪辑台），随包发布 -->
+  <!-- 网页版编辑器（studio.html/css/js 与旧的 Agnes 页面），随包发布 -->
   <ItemGroup>
     <None Include="pages\*.html" Condition="Exists('pages')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>pages\%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="pages\*.css" Condition="Exists('pages')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>pages\%(Filename)%(Extension)</Link>
+    </None>
+    <None Include="pages\*.js" Condition="Exists('pages')">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>pages\%(Filename)%(Extension)</Link>
     </None>
