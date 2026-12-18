@@ -1,8 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
+#if !QUIDDRE_CORE
 using System.Speech.Synthesis;
+#endif
 using System.Threading;
 using System.Threading.Tasks;
 using Whisper.net;
@@ -21,6 +24,15 @@ namespace Quiddre
         public static List<(string name, string culture)> Voices()
         {
             var list = new List<(string, string)>();
+#if QUIDDRE_CORE
+            // Linux 上没 System.Speech，走 espeak-ng
+            if (EspeakExe() != null)
+            {
+                list.Add(("中文（espeak-ng）", "zh"));
+                list.Add(("English (espeak-ng)", "en"));
+            }
+            return list;
+#else
             try
             {
                 using var synth = new SpeechSynthesizer();
@@ -32,6 +44,7 @@ namespace Quiddre
             }
             catch { }
             return list;
+#endif
         }
 
         public static string DefaultVoice()
@@ -43,13 +56,58 @@ namespace Quiddre
 
         public static void Synthesize(string text, string outWav, string voice, int rate = 0)
         {
+#if QUIDDRE_CORE
+            var exe = EspeakExe();
+            if (exe == null) throw new Exception("系统里没有 espeak-ng，先装：sudo apt install espeak-ng");
+            var psi = new ProcessStartInfo(exe)
+            {
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true,
+                CreateNoWindow = true
+            };
+            var lang = string.IsNullOrWhiteSpace(voice) ? "zh" : voice.Trim();
+            if (lang.Contains("-")) lang = lang.Split('-')[0];
+            psi.ArgumentList.Add("-v"); psi.ArgumentList.Add(lang == "zh" ? "cmn" : lang);
+            psi.ArgumentList.Add("-s"); psi.ArgumentList.Add(Math.Max(80, 175 + rate * 12).ToString());
+            psi.ArgumentList.Add("-w"); psi.ArgumentList.Add(outWav);
+            psi.ArgumentList.Add("--");
+            psi.ArgumentList.Add(text ?? "");
+            using var p = Process.Start(psi);
+            p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            if (p.ExitCode != 0 || !File.Exists(outWav)) throw new Exception("espeak-ng 合成失败，退出码 " + p.ExitCode);
+#else
             using var synth = new SpeechSynthesizer();
             try { if (voice != null) synth.SelectVoice(voice); } catch { }
             synth.Rate = Math.Max(-5, Math.Min(5, rate));
             synth.SetOutputToWaveFile(outWav);
             synth.Speak(text);
             synth.SetOutputToNull();
+#endif
         }
+
+#if QUIDDRE_CORE
+        static string EspeakExe()
+        {
+            foreach (var name in new[] { "espeak-ng", "espeak" })
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo(name) { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
+                    psi.ArgumentList.Add("--version");
+                    using var p = Process.Start(psi);
+                    if (p == null) continue;
+                    p.StandardOutput.ReadToEnd();
+                    p.StandardError.ReadToEnd();
+                    p.WaitForExit(2000);
+                    return name;
+                }
+                catch { }
+            }
+            return null;
+        }
+#endif
 
         public static string ModelDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Quiddre Video", "models");
         public static string DefaultModelPath => Path.Combine(ModelDir, "ggml-base.bin");
