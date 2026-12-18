@@ -12,13 +12,15 @@ namespace Quiddre
 {
     public static class Ffmpeg
     {
-        public static string Exe = "ffmpeg.exe";
+        // Linux 上可执行文件名不带 .exe，这里按平台自动选
+        public static readonly string ExeName = OperatingSystem.IsWindows() ? "ffmpeg.exe" : "ffmpeg";
+        public static string Exe = ExeName;
         static readonly Regex TimeRe = new Regex(@"time=(\d+):(\d+):(\d+(?:\.\d+)?)", RegexOptions.Compiled);
 
         public static void Init(AppSettings st)
         {
             var baseDir = AppDomain.CurrentDomain.BaseDirectory;
-            Exe = Resolve(st?.FfmpegPath, "ffmpeg.exe", baseDir);
+            Exe = Resolve(st?.FfmpegPath, ExeName, baseDir);
         }
 
         static string Resolve(string configured, string fileName, string baseDir)
@@ -28,7 +30,25 @@ namespace Quiddre
             if (File.Exists(local)) return local;
             var local2 = Path.Combine(baseDir, fileName);
             if (File.Exists(local2)) return local2;
-            return fileName;
+            return FindInPath(fileName) ?? fileName;
+        }
+
+        /// <summary>在 PATH 里找可执行文件，返回绝对路径；找不到返回 null。</summary>
+        static string FindInPath(string fileName)
+        {
+            var path = Environment.GetEnvironmentVariable("PATH");
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            foreach (var dir in path.Split(Path.PathSeparator))
+            {
+                if (string.IsNullOrWhiteSpace(dir)) continue;
+                try
+                {
+                    var full = Path.Combine(dir.Trim(), fileName);
+                    if (File.Exists(full)) return full;
+                }
+                catch { }
+            }
+            return null;
         }
 
         public static bool Available()
