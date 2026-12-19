@@ -19,7 +19,7 @@ namespace Quiddre
     /// </summary>
     public static class ApiServer
     {
-        public const string Version = "1.7.0";
+        public const string Version = "1.8.0";
 
         static int _port = 18923;
         static string _token = "";
@@ -69,6 +69,9 @@ namespace Quiddre
             public string Error { get; set; }
             public double Total { get; set; }
             public double Elapsed { get; set; }
+            /// <summary>一条任务出多个文件时（多比例、批量），成品路径都放这里。</summary>
+            public List<string> Files { get; set; }
+            public string Detail { get; set; }
         }
 
         public class ScanRequest
