@@ -1,10 +1,23 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Quiddre Video</title>
 <link rel="stylesheet" href="studio.css">
+<script>
+/* 主题：先于渲染确定，避免闪白/闪黑 */
+(function () {
+  var t = null;
+  try { t = localStorage.getItem('qv-theme'); } catch (e) {}
+  try {
+    var q = new URLSearchParams(location.search || '').get('theme');
+    if (q === 'light' || q === 'dark') t = q;
+  } catch (e) {}
+  if (t !== 'light' && t !== 'dark') t = 'dark';
+  document.documentElement.setAttribute('data-theme', t);
+})();
+</script>
 </head>
 <body>
 <div id="app">
@@ -20,6 +33,10 @@
     <div id="projName">—</div>
     <button class="tbtn" id="btnPreview">生成预览</button>
     <button class="tbtn primary" id="btnExport">导出</button>
+    <div class="seg" id="themeSeg">
+      <button data-theme-set="dark" title="深色">深色</button>
+      <button data-theme-set="light" title="浅色">浅色</button>
+    </div>
   </div>
 
   <div id="mid">
@@ -30,7 +47,7 @@
         <button class="mini" id="btnAddMat">＋ 添加</button>
       </div>
       <div id="matList"></div>
-      <div id="dropZone">点这里选文件<br><span style="font-size:11px">也可以把文件拖进窗口</span></div>
+      <div id="dropZone">点这里选文件<br><span style="font-size:11px;color:var(--dim2)">也可以把文件拖进窗口</span></div>
     </div>
 
     <!-- 中：预览 -->
@@ -41,32 +58,6 @@
           <img id="still" alt="">
         </div>
         <div id="stageHint">导入素材后拖到时间线<br>点「生成预览」可以整片播放</div>
-      </div>
-      <div id="playbar">
-        <button id="btnPlay">▶</button>
-        <div class="timecode"><span id="curT">00:00:00</span> / <span id="totT">00:00:00</span></div>
-        <div id="seekWrap"><div id="seekFill"></div><div id="seekHead"></div></div>
-        <div class="zoomctl">缩放 <input type="range" id="zoom" min="10" max="300" value="80"></div>
-      </div>
-      <div id="tlBar">
-        <button id="btnSplit">分割</button>
-        <button id="btnDup">复制</button>
-        <button class="danger" id="btnDel">删除</button>
-        <div class="sep"></div>
-        <button id="btnAddVideo">＋视频轨</button>
-        <button id="btnAddAudio">＋音频轨</button>
-        <button id="btnAddText">＋文字</button>
-        <div class="sep"></div>
-        <button id="btnFit">适应</button>
-        <div class="spacer"></div>
-        <span style="color:#6d7382;font-size:11px" id="tlInfo"></span>
-      </div>
-      <div id="tl">
-        <div id="tlInner">
-          <div id="ruler"></div>
-          <div id="tracks"></div>
-          <div id="playhead" style="left:96px"></div>
-        </div>
       </div>
     </div>
 
@@ -96,8 +87,40 @@
         <textarea id="ttsText" rows="3" placeholder="输入要念的文字"></textarea>
         <div class="btnrow"><button class="btn gold" id="btnTts">生成配音</button></div>
         <div class="sect">画布</div>
-        <div id="canvasInfo" style="color:#8b90a0;font-size:12px">—</div>
+        <div id="canvasInfo" style="color:var(--dim);font-size:12px">—</div>
       </div>
+    </div>
+  </div>
+
+  <!-- 播放条 -->
+  <div id="playbar">
+    <button id="btnPlay">▶</button>
+    <div class="timecode"><span id="curT">00:00:00</span> / <span id="totT">00:00:00</span></div>
+    <div id="seekWrap"><div id="seekFill"></div><div id="seekHead"></div></div>
+    <div class="zoomctl">缩放 <input type="range" id="zoom" min="10" max="300" value="80"></div>
+  </div>
+
+  <!-- 时间线工具条 -->
+  <div id="tlBar">
+    <button id="btnSplit">分割</button>
+    <button id="btnDup">复制</button>
+    <button class="danger" id="btnDel">删除</button>
+    <div class="sep"></div>
+    <button id="btnAddVideo">＋视频轨</button>
+    <button id="btnAddAudio">＋音频轨</button>
+    <button id="btnAddText">＋文字</button>
+    <div class="sep"></div>
+    <button id="btnFit">适应</button>
+    <div class="spacer"></div>
+    <span style="color:var(--dim2);font-size:11px" id="tlInfo"></span>
+  </div>
+
+  <!-- 时间线 -->
+  <div id="tl">
+    <div id="tlInner">
+      <div id="ruler"></div>
+      <div id="tracks"></div>
+      <div id="playhead" style="left:96px"></div>
     </div>
   </div>
 </div>
@@ -113,5 +136,51 @@
 
 <div id="toast"></div>
 <script src="studio.js"></script>
+<script>
+/* ── 主题切换：本机记住 + 写进工程设置（换机器打开同一工程也一致） ── */
+(function () {
+  var root = document.documentElement;
+  var seg = document.getElementById('themeSeg');
+  var btns = seg ? seg.querySelectorAll('button[data-theme-set]') : [];
+
+  function sync(t) {
+    root.setAttribute('data-theme', t);
+    for (var i = 0; i < btns.length; i++)
+      btns[i].classList.toggle('on', btns[i].getAttribute('data-theme-set') === t);
+  }
+
+  function apply(t, persist) {
+    if (t !== 'light' && t !== 'dark') return;
+    sync(t);
+    try { localStorage.setItem('qv-theme', t); } catch (e) {}
+    if (persist) {
+      try {
+        fetch('/api/ui/theme', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ theme: t })
+        }).catch(function () {});
+      } catch (e) {}
+    }
+  }
+
+  for (var i = 0; i < btns.length; i++) {
+    btns[i].onclick = function () { apply(this.getAttribute('data-theme-set'), true); };
+  }
+
+  sync(root.getAttribute('data-theme') || 'dark');
+
+  /* 工程自带的主题优先于本机记忆 */
+  fetch('/api/state').then(function (r) { return r.json(); }).then(function (s) {
+    var t = s && s.project && s.project.uiTheme;
+    if (t === 'light' || t === 'dark') {
+      sync(t);
+      try { localStorage.setItem('qv-theme', t); } catch (e) {}
+    }
+  }).catch(function () {});
+
+  window.qvTheme = apply;
+})();
+</script>
 </body>
 </html>
