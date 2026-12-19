@@ -12,10 +12,10 @@
 | `QuiddreVideo-1.9.0-win-x64-setup.exe` | Windows 64 位安装版 | 19.3 MB |
 | `QuiddreVideo-1.9.0-win-x86-green.zip` | Windows 32 位绿色版，纯 32 位系统可用 | 34.8 MB |
 | `QuiddreVideo-1.9.0-win-x86-setup.exe` | Windows 32 位安装版 | 34.8 MB |
-| `QuiddreVideo-1.9.0-linux-x64.deb` | Linux 完整版，自带 .NET 运行时 | — |
-| `QuiddreVideo-1.9.0-linux-x64.tar.gz` | Linux 完整版，解压运行 | — |
-| `QuiddreVideo-1.9.0-linux-x64-lite.deb` | Linux 轻量版，依赖系统 .NET 8 | — |
-| `QuiddreVideo-1.9.0-linux-x64-lite.tar.gz` | Linux 轻量版，解压运行 | — |
+| `QuiddreVideo-1.9.0-linux-x64.deb` | Linux 完整版，自带 ffmpeg | 23.6 MB |
+| `QuiddreVideo-1.9.0-linux-x64.tar.gz` | Linux 完整版，解压运行 | 30.8 MB |
+| `QuiddreVideo-1.9.0-linux-x64-lite.deb` | Linux 轻量版，用系统 ffmpeg 与 .NET 8 | 0.16 MB |
+| `QuiddreVideo-1.9.0-linux-x64-lite.tar.gz` | Linux 轻量版，解压运行 | 0.18 MB |
 
 Windows 版需要 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。32 位包体积大是因为里面塞的是真正的 32 位 ffmpeg，纯 32 位系统只能用这个。
 
@@ -286,8 +286,8 @@ QuiddreVideo.exe --selftest
 ### Linux 用法
 
 ```bash
-tar -xzf QuiddreVideo-1.5.1-linux-x64.tar.gz
-cd QuiddreVideo-1.5.1-linux-x64
+tar -xzf QuiddreVideo-1.9.0-linux-x64.tar.gz
+cd QuiddreVideo-1.9.0-linux-x64
 ./install.sh          # 装进应用菜单（可选）
 ./quiddre-video       # 启动：拉起内核 + 打开界面
 ```
