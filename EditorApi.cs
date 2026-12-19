@@ -155,10 +155,16 @@ namespace Quiddre
                     case "GET /job": Job(client, query); return true;
                     case "GET /jobs": JobList(client); return true;
                     case "POST /frame": Frame(client, body); return true;
+                    case "POST /frame/freeze": Freeze(client, body); return true;
                     case "GET /frame": FrameQuery(client, query); return true;
 
                     case "POST /ai/subtitle": AiSubtitle(client, body); return true;
                     case "POST /ai/silence": AiSilence(client, body); return true;
+                    case "POST /ai/cleanup": Cleanup(client, body); return true;
+                    case "POST /render/multi": RenderMulti(client, body); return true;
+                    case "POST /batch/render": BatchRender(client, body); return true;
+                    case "GET /project/json": ProjectJsonGet(client); return true;
+                    case "POST /project/json": ProjectJsonSet(client, body); return true;
                     case "POST /ai/scenes": AiScenes(client, body); return true;
                     case "POST /ai/tts": AiTts(client, body); return true;
                 }
@@ -683,7 +689,8 @@ namespace Quiddre
                 outPath = Path.Combine(dir, (ctx.Project.Name ?? "导出") + "_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".mp4");
             }
             var job = NewJob();
-            Task.Run(() => RunRenderJob(job, 0, total, w, h, false, outPath, ctx));
+            var opt = ToOpt(req);
+            Task.Run(() => RunRenderJob(job, 0, total, w, h, false, outPath, ctx, opt));
             ApiServer.Write(client, 200, new { ok = true, jobId = job.Id, total, outline = outPath });
         }
 
@@ -694,14 +701,15 @@ namespace Quiddre
             return job;
         }
 
-        static void RunRenderJob(ApiServer.Job job, double t0, double t1, int w, int h, bool preview, string outPath, ProjectContext ctx)
+        static void RunRenderJob(ApiServer.Job job, double t0, double t1, int w, int h, bool preview, string outPath, ProjectContext ctx,
+            ExportOptions opt = null)
         {
             var sw = Stopwatch.StartNew();
             try
             {
                 job.State = "running";
                 job.Total = Math.Max(0.1, t1 - t0);
-                var plan = GraphBuilder.Build(ctx, t0, t1, w, h, preview, outPath, ctx.CacheDir);
+                var plan = GraphBuilder.Build(ctx, t0, t1, w, h, preview, outPath, ctx.CacheDir, false, opt);
                 var tail = new List<string>();
                 var rc = Ffmpeg.RunAsync(plan.Args, ctx.CacheDir, plan.Duration,
                     line =>
@@ -805,6 +813,306 @@ namespace Quiddre
             }
         }
 
+        // ───────────── 定格 / 多比例 / 批量 / 清理口播 / 工程文本 ─────────────
+
+        static string San(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "video";
+            foreach (var c in Path.GetInvalidFileNameChars()) s = s.Replace(c, '_');
+            s = s.Trim();
+            return s.Length == 0 ? "video" : s;
+        }
+
+        static (int w, int h) RatioSize(string ratio)
+        {
+            switch ((ratio ?? "").Trim())
+            {
+                case "9:16": case "竖屏": return (1080, 1920);
+                case "16:9": case "横屏": return (1920, 1080);
+                case "1:1": case "方形": return (1080, 1080);
+                case "4:5": return (1080, 1350);
+                case "4:3": return (1440, 1080);
+                default: return (0, 0);
+            }
+        }
+
+        static ExportOptions ToOpt(RenderReq r)
+        {
+            if (r == null) return null;
+            if (r.Bitrate <= 0 && string.IsNullOrWhiteSpace(r.Preset) && !r.Gif && r.Fps <= 0) return null;
+            return new ExportOptions { BitrateKbps = r.Bitrate, Preset = r.Preset, Gif = r.Gif, Fps = r.Fps };
+        }
+
+        /// <summary>定格：把当前时刻的画面抽成一张图，做成默认 3 秒的片段。剪映里要先导出图片再导入，这里一步。</summary>
+        static void Freeze(TcpClient client, string body)
+        {
+            var req = Parse<FreezeReq>(body);
+            var ctx = Ctx();
+            double t = Math.Max(0, req?.T ?? 0);
+            double dur = req != null && req.Duration > 0.1 ? Math.Min(60, req.Duration) : 3;
+            int fw = Math.Min(1280, Math.Max(320, ctx.Timeline.Width));
+            int fh = (int)Math.Round(fw * (double)ctx.Timeline.Height / Math.Max(1, ctx.Timeline.Width) / 2) * 2;
+            var dir = Path.Combine(ctx.CacheDir, "freeze");
+            Directory.CreateDirectory(dir);
+            var png = Path.Combine(dir, "fz_" + DateTime.Now.ToString("HHmmssfff") + ".png");
+            try
+            {
+                var plan = GraphBuilder.Build(ctx, t, t + 0.2, fw, fh, true, png, ctx.CacheDir, true);
+                Ffmpeg.RunCapture(Ffmpeg.Exe, plan.Args.ToArray(), 60000);
+                if (!File.Exists(png)) { ApiServer.Write(client, 500, new { ok = false, error = "取当前画面失败" }); return; }
+                lock (Gate)
+                {
+                    var m = ctx.Import(png);
+                    var target = ctx.Timeline.Tracks.FirstOrDefault(x => x.Id == req?.TrackId)
+                                 ?? ctx.Timeline.Tracks.FirstOrDefault(x => x.Type == TrackType.Video);
+                    if (target == null) target = AddTrack(ctx.Timeline, TrackType.Video);
+                    var start = req != null && req.Start > 0 ? req.Start : t;
+                    var clip = new Clip
+                    {
+                        MaterialId = m.Id, Kind = ClipKind.Image, Name = "定格",
+                        Start = Math.Round(start, 2), In = 0, Duration = dur,
+                        Speed = 1, Volume = 0, Opacity = 1, Scale = 1
+                    };
+                    target.Clips.Add(clip);
+                    target.Clips = target.Clips.OrderBy(c => c.Start).ToList();
+                    Save();
+                    ApiServer.Write(client, 200, new { ok = true, id = clip.Id, clip, material = m, timeline = ctx.Timeline, length = ctx.Timeline.Length });
+                }
+            }
+            catch (Exception ex) { ApiServer.Write(client, 500, new { ok = false, error = ex.Message }); }
+        }
+
+        /// <summary>一次的工程出三种画幅：竖屏、横屏、方形，各存一份。</summary>
+        static void RenderMulti(TcpClient client, string body)
+        {
+            var req = Parse<MultiReq>(body);
+            var ctx = Ctx();
+            double total = ctx.Timeline.Length;
+            if (total <= 0.05) { ApiServer.Write(client, 400, new { ok = false, error = "时间线是空的" }); return; }
+            var list = (req?.Ratios != null && req.Ratios.Count > 0) ? req.Ratios : new List<string> { "9:16", "16:9", "1:1" };
+            var outDir = string.IsNullOrWhiteSpace(req?.Dir) ? Path.Combine(ctx.Root, "export") : req.Dir;
+            Directory.CreateDirectory(outDir);
+            var job = NewJob();
+            job.Total = list.Count;
+            var opt = req != null ? new ExportOptions { BitrateKbps = req.Bitrate, Preset = req.Preset, Fps = req.Fps } : null;
+            var stamp = DateTime.Now.ToString("MMdd_HHmmss");
+            var baseName = San(ctx.Project.Name);
+            Task.Run(() =>
+            {
+                job.State = "running";
+                var files = new List<string>();
+                try
+                {
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        var size = RatioSize(list[i]);
+                        int w = size.w > 0 ? size.w : ctx.Timeline.Width;
+                        int h = size.h > 0 ? size.h : ctx.Timeline.Height;
+                        var outPath = Path.Combine(outDir, $"{baseName}_{list[i].Replace(":", "x")}_{stamp}.mp4");
+                        var sub = new ApiServer.Job { Id = job.Id + "_" + i };
+                        RunRenderJob(sub, 0, total, w, h, false, outPath, ctx, opt);
+                        if (sub.State == "done") files.Add(outPath);
+                        else job.Detail = (job.Detail ?? "") + list[i] + " 失败：" + sub.Error + " ";
+                        job.Progress = (i + 1) * 100.0 / list.Count;
+                        job.File = files.LastOrDefault();
+                    }
+                    job.Files = files;
+                    job.State = files.Count == list.Count ? "done" : (files.Count > 0 ? "partial" : "failed");
+                }
+                catch (Exception ex) { job.State = "failed"; job.Error = ex.Message; }
+                job.Elapsed = 0;
+            });
+            ApiServer.Write(client, 200, new { ok = true, jobId = job.Id, count = list.Count, dir = outDir });
+        }
+
+        /// <summary>批量出片：工程当模板，文字里的 {{键}} 按每一行数据替换，一行出一条片。</summary>
+        static void BatchRender(TcpClient client, string body)
+        {
+            var req = Parse<BatchReq>(body);
+            var ctx = Ctx();
+            double total = ctx.Timeline.Length;
+            if (total <= 0.05) { ApiServer.Write(client, 400, new { ok = false, error = "时间线是空的" }); return; }
+            if (req?.Rows == null || req.Rows.Count == 0) { ApiServer.Write(client, 400, new { ok = false, error = "没有数据行" }); return; }
+            if (req.Rows.Count > 200) { ApiServer.Write(client, 400, new { ok = false, error = "一次最多 200 条" }); return; }
+            var outDir = string.IsNullOrWhiteSpace(req.Dir)
+                ? Path.Combine(ctx.Root, "export", "批量_" + DateTime.Now.ToString("MMdd_HHmmss"))
+                : req.Dir;
+            Directory.CreateDirectory(outDir);
+            var job = NewJob();
+            job.Total = req.Rows.Count;
+            var rows = req.Rows;
+            var prefix = string.IsNullOrWhiteSpace(req.Prefix) ? "" : San(req.Prefix) + "_";
+            var opt = new ExportOptions { BitrateKbps = req.Bitrate, Preset = req.Preset, Fps = req.Fps };
+            Task.Run(() =>
+            {
+                job.State = "running";
+                var textClips = ctx.Timeline.Tracks.SelectMany(t => t.Clips).Where(c => c.Kind == ClipKind.Text).ToList();
+                var origin = textClips.ToDictionary(c => c.Id, c => c.Text == null ? "" : (c.Text.Content ?? ""));
+                var files = new List<string>();
+                try
+                {
+                    for (int i = 0; i < rows.Count; i++)
+                    {
+                        var row = rows[i] ?? new Dictionary<string, string>();
+                        row["序号"] = (i + 1).ToString();
+                        row["总数"] = rows.Count.ToString();
+                        row["日期"] = DateTime.Now.ToString("yyyy-MM-dd");
+                        foreach (var c in textClips)
+                        {
+                            string raw; origin.TryGetValue(c.Id, out raw);
+                            var spec = c.TextOr();
+                            spec.Content = Fill(raw ?? "", row);
+                        }
+                        var name = prefix + (i + 1).ToString("000");
+                        var outPath = Path.Combine(outDir, name + ".mp4");
+                        var sub = new ApiServer.Job { Id = job.Id + "-" + i };
+                        RunRenderJob(sub, 0, total, ctx.Timeline.Width, ctx.Timeline.Height, false, outPath, ctx, opt);
+                        if (sub.State == "done") files.Add(outPath);
+                        else job.Detail = (job.Detail ?? "") + name + " 失败：" + sub.Error + " ";
+                        job.Progress = (i + 1) * 100.0 / rows.Count;
+                        job.File = files.LastOrDefault();
+                    }
+                    job.Files = files;
+                    job.State = files.Count == rows.Count ? "done" : (files.Count > 0 ? "partial" : "failed");
+                }
+                catch (Exception ex) { job.State = "failed"; job.Error = ex.Message; }
+                finally
+                {
+                    // 模板里的文字得原样还回去，不然工程就被数据污染了
+                    foreach (var c in textClips)
+                    {
+                        string raw; if (origin.TryGetValue(c.Id, out raw)) c.TextOr().Content = raw;
+                    }
+                }
+            });
+            ApiServer.Write(client, 200, new { ok = true, jobId = job.Id, count = rows.Count, dir = outDir });
+        }
+
+        static string Fill(string tpl, Dictionary<string, string> row)
+        {
+            if (string.IsNullOrEmpty(tpl) || tpl.IndexOf("{{", StringComparison.Ordinal) < 0) return tpl;
+            var s = tpl;
+            foreach (var kv in row) s = s.Replace("{{" + kv.Key + "}}", kv.Value ?? "");
+            return s;
+        }
+
+        /// <summary>清理口播：删停顿。整段按静音切开，把静音段从时间线上抹掉，后面的片段跟着左移。</summary>
+        static void Cleanup(TcpClient client, string body)
+        {
+            var req = Parse<CleanupReq>(body);
+            var ctx = Ctx();
+            lock (Gate)
+            {
+                Clip clip = null; Track track = null;
+                foreach (var t in ctx.Timeline.Tracks)
+                {
+                    var c = t.Clips.FirstOrDefault(x => x.Id == req?.Id);
+                    if (c != null) { clip = c; track = t; break; }
+                }
+                if (clip == null || track == null) { ApiServer.Write(client, 404, new { ok = false, error = "没找到片段" }); return; }
+                var mat = ctx.FindMaterial(clip.MaterialId);
+                if (mat == null || !File.Exists(mat.Path)) { ApiServer.Write(client, 404, new { ok = false, error = "素材不在了" }); return; }
+
+                double speed = Math.Max(0.1, clip.Speed);
+                double srcStart = clip.In;
+                double srcEnd = clip.In + clip.Duration * speed;
+                var sil = Ffmpeg.DetectSilence(mat.Path);
+                double pad = Math.Max(0, Math.Min(0.25, req?.Pad ?? 0.06));
+                var cut = new List<(double a, double b)>();
+                foreach (var s in sil)
+                {
+                    var a = Math.Max(srcStart, s.start + pad);
+                    var b = Math.Min(srcEnd, s.end - pad);
+                    if (b - a > 0.05) cut.Add((a, b));
+                }
+                if (cut.Count == 0)
+                {
+                    ApiServer.Write(client, 200, new { ok = true, removed = 0, timeline = ctx.Timeline, length = ctx.Timeline.Length, message = "没找到可以去掉的停顿" });
+                    return;
+                }
+
+                var keep = new List<(double a, double b)>();
+                double cur0 = srcStart;
+                foreach (var c in cut.OrderBy(x => x.a))
+                {
+                    if (c.a - cur0 > 0.08) keep.Add((cur0, c.a));
+                    cur0 = Math.Max(cur0, c.b);
+                }
+                if (srcEnd - cur0 > 0.08) keep.Add((cur0, srcEnd));
+                if (keep.Count == 0) keep.Add((srcStart, srcEnd));
+
+                var newClips = new List<Clip>();
+                double acc = 0;
+                foreach (var k in keep)
+                {
+                    var nc = clip.Clone();
+                    nc.In = Math.Round(k.a, 3);
+                    nc.Duration = Math.Max(0.06, (k.b - k.a) / speed);
+                    nc.Start = Math.Round(clip.Start + acc, 3);
+                    acc += nc.Duration;
+                    newClips.Add(nc);
+                }
+                double shift = clip.Duration - acc;
+                double oldEnd = clip.Start + clip.Duration;
+                track.Clips.Remove(clip);
+                track.Clips.AddRange(newClips);
+                if (shift > 0.01)
+                    foreach (var c in track.Clips)
+                        if (c.Start >= oldEnd - 0.002 && !newClips.Contains(c)) c.Start = Math.Max(0, c.Start - shift);
+                track.Clips = track.Clips.OrderBy(c => c.Start).ToList();
+                Save();
+                ApiServer.Write(client, 200, new
+                {
+                    ok = true,
+                    removed = cut.Count,
+                    pieces = newClips.Count,
+                    saved = Math.Round(shift, 2),
+                    timeline = ctx.Timeline,
+                    length = ctx.Timeline.Length,
+                    ids = newClips.Select(c => c.Id).ToList()
+                });
+            }
+        }
+
+        /// <summary>工程文本：把 project.json / timeline / materials 原样给出去，能改能存，剪映是私有二进制。</summary>
+        static void ProjectJsonGet(TcpClient client)
+        {
+            var ctx = Ctx();
+            ApiServer.Write(client, 200, new
+            {
+                ok = true,
+                dir = ctx.Root,
+                project = File.Exists(ctx.ProjectFile) ? File.ReadAllText(ctx.ProjectFile) : "{}",
+                timeline = File.Exists(ctx.TimelineFile) ? File.ReadAllText(ctx.TimelineFile) : "{}",
+                materials = File.Exists(ctx.MaterialsFile) ? File.ReadAllText(ctx.MaterialsFile) : "[]"
+            });
+        }
+
+        static void ProjectJsonSet(TcpClient client, string body)
+        {
+            var req = Parse<JsonSetReq>(body);
+            if (req == null) { ApiServer.Write(client, 400, new { ok = false, error = "没有内容" }); return; }
+            lock (Gate)
+            {
+                try
+                {
+                    // 先验证能不能反序列化，宁可拒掉也不要写下坏工程
+                    if (!string.IsNullOrWhiteSpace(req.Timeline))
+                        JsonSerializer.Deserialize<TimelineDoc>(req.Timeline, new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } });
+                    if (!string.IsNullOrWhiteSpace(req.Project))
+                        JsonSerializer.Deserialize<ProjectDoc>(req.Project, new JsonSerializerOptions { Converters = { new JsonStringEnumConverter() } });
+
+                    var root = _root;
+                    if (!string.IsNullOrWhiteSpace(req.Project)) File.WriteAllText(Path.Combine(root, "project.json"), req.Project);
+                    if (!string.IsNullOrWhiteSpace(req.Timeline)) File.WriteAllText(Path.Combine(root, "timelines", "timeline-01.json"), req.Timeline);
+                    if (!string.IsNullOrWhiteSpace(req.Materials)) File.WriteAllText(Path.Combine(root, "materials", "materials.json"), req.Materials);
+                    _ctx = ProjectContext.Open(root);
+                    ApiServer.Write(client, 200, new { ok = true, state = Snapshot(_ctx) });
+                }
+                catch (Exception ex) { ApiServer.Write(client, 400, new { ok = false, error = "JSON 有问题：" + ex.Message }); }
+            }
+        }
+
         // ───────────── AI ─────────────
 
         static void AiSilence(TcpClient client, string body)
@@ -904,7 +1212,29 @@ namespace Quiddre
         public class SplitReq { public string Id { get; set; } public double At { get; set; } }
         public class TrackReq { public string Id { get; set; } public string Type { get; set; } public string Name { get; set; } public bool? Muted { get; set; } public bool? Hidden { get; set; } }
         public class PreviewReq { public int Width { get; set; } }
-        public class RenderReq { public int Width { get; set; } public int Height { get; set; } public string Out { get; set; } }
+        public class RenderReq
+        {
+            public int Width { get; set; }
+            public int Height { get; set; }
+            public string Out { get; set; }
+            public int Bitrate { get; set; }
+            public string Preset { get; set; }
+            public bool Gif { get; set; }
+            public double Fps { get; set; }
+        }
+        public class FreezeReq { public double T { get; set; } public double Duration { get; set; } public double Start { get; set; } public string TrackId { get; set; } }
+        public class MultiReq { public List<string> Ratios { get; set; } public string Dir { get; set; } public int Bitrate { get; set; } public string Preset { get; set; } public double Fps { get; set; } }
+        public class BatchReq
+        {
+            public List<Dictionary<string, string>> Rows { get; set; }
+            public string Dir { get; set; }
+            public string Prefix { get; set; }
+            public int Bitrate { get; set; }
+            public string Preset { get; set; }
+            public double Fps { get; set; }
+        }
+        public class CleanupReq { public string Id { get; set; } public double Pad { get; set; } }
+        public class JsonSetReq { public string Project { get; set; } public string Timeline { get; set; } public string Materials { get; set; } }
         public class FrameReq { public double T { get; set; } public int Width { get; set; } }
         public class SubtitleReq { public string MaterialId { get; set; } }
         public class TtsReq { public string Text { get; set; } public string Voice { get; set; } }
