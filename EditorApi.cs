@@ -167,6 +167,18 @@ namespace Quiddre
                     case "POST /project/json": ProjectJsonSet(client, body); return true;
                     case "POST /ai/scenes": AiScenes(client, body); return true;
                     case "POST /ai/tts": AiTts(client, body); return true;
+
+                    // 1.9.0：预览缓存、代理媒体、效果栈、片段连接、设置文本
+                    case "GET /cache/state": CacheState(client); return true;
+                    case "POST /cache/build": CacheBuild(client, body); return true;
+                    case "POST /cache/clear": CacheClear(client); return true;
+                    case "POST /proxy/build": ProxyBuild(client, body); return true;
+                    case "GET /proxy/state": ProxyState(client, query); return true;
+                    case "GET /effects": Effects(client); return true;
+                    case "POST /clip/link": ClipLink(client, body, true); return true;
+                    case "POST /clip/unlink": ClipLink(client, body, false); return true;
+                    case "GET /settings/json": SettingsJsonGet(client); return true;
+                    case "POST /settings/json": SettingsJsonSet(client, body); return true;
                 }
                 return false;
             }
@@ -364,6 +376,14 @@ namespace Quiddre
         static void FileStream(TcpClient client, string query, string range)
         {
             var path = Query(query, "path");
+
+            // proxy=1：前端拿素材原路径来要预览，这里换成 480p 代理文件，播放就不卡了
+            if (Query(query, "proxy") == "1" && !string.IsNullOrWhiteSpace(path))
+            {
+                var mm = Ctx().Materials.FirstOrDefault(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase));
+                if (mm != null && mm.HasProxy) path = mm.ProxyPath;
+            }
+
             if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             {
                 ApiServer.WriteRaw(client, 404, "text/plain; charset=utf-8", Encoding.UTF8.GetBytes("not found"));
@@ -520,15 +540,32 @@ namespace Quiddre
                            ?? AddTrack(ctx.Timeline, clip.Kind == ClipKind.Text ? TrackType.Text : TrackType.Audio))
                         : (ctx.Timeline.Tracks.FirstOrDefault(t => t.Type == TrackType.Video) ?? AddTrack(ctx.Timeline, TrackType.Video));
 
+                var oldStart = 0.0;
+                bool hadOld = false;
                 foreach (var t in ctx.Timeline.Tracks)
                 {
                     var old = t.Clips.FirstOrDefault(c => c.Id == clip.Id);
-                    if (old != null) t.Clips.Remove(old);
+                    if (old != null) { oldStart = old.Start; hadOld = true; t.Clips.Remove(old); }
                 }
                 var mat = ctx.FindMaterial(clip.MaterialId);
                 if (string.IsNullOrWhiteSpace(clip.Name) && mat != null) clip.Name = mat.Name;
+
+                // 父片段挪了位置，挂在它下面的子片段跟着挪同样的距离
                 target.Clips.Add(clip);
                 target.Clips = target.Clips.OrderBy(c => c.Start).ToList();
+
+                if (hadOld && Math.Abs(oldStart - clip.Start) > 0.001)
+                {
+                    var delta = clip.Start - oldStart;
+                    foreach (var t in ctx.Timeline.Tracks)
+                        foreach (var ch in t.Clips.Where(x => x.ParentId == clip.Id))
+                        {
+                            ch.Start = Math.Max(0, Math.Round(ch.Start + delta, 3));
+                            ch.Offset = Math.Round(ch.Start - clip.Start, 3);
+                        }
+                    foreach (var t in ctx.Timeline.Tracks) t.Clips = t.Clips.OrderBy(c => c.Start).ToList();
+                }
+
                 Save();
                 ApiServer.Write(client, 200, new { ok = true, timeline = ctx.Timeline, length = ctx.Timeline.Length });
             }
@@ -540,10 +577,23 @@ namespace Quiddre
             var ctx = Ctx();
             lock (Gate)
             {
-                foreach (var t in ctx.Timeline.Tracks)
-                    t.Clips.RemoveAll(c => c.Id == req?.Id || (req?.Ids != null && req.Ids.Contains(c.Id)));
+                var ids = new HashSet<string>();
+                if (!string.IsNullOrWhiteSpace(req?.Id)) ids.Add(req.Id);
+                if (req?.Ids != null) foreach (var i in req.Ids) if (!string.IsNullOrWhiteSpace(i)) ids.Add(i);
+
+                // 删父片段，挂在它下面的子片段一起走，不然会留下一堆没主的字幕和配乐
+                bool grew = true;
+                while (grew)
+                {
+                    grew = false;
+                    foreach (var t in ctx.Timeline.Tracks)
+                        foreach (var c in t.Clips)
+                            if (!string.IsNullOrWhiteSpace(c.ParentId) && ids.Contains(c.ParentId) && ids.Add(c.Id)) grew = true;
+                }
+
+                foreach (var t in ctx.Timeline.Tracks) t.Clips.RemoveAll(c => ids.Contains(c.Id));
                 Save();
-                ApiServer.Write(client, 200, new { ok = true, timeline = ctx.Timeline, length = ctx.Timeline.Length });
+                ApiServer.Write(client, 200, new { ok = true, removed = ids.Count, timeline = ctx.Timeline, length = ctx.Timeline.Length });
             }
         }
 
@@ -1181,6 +1231,126 @@ namespace Quiddre
             }
         }
 
+        // ───────────── 预览缓存 / 代理 / 效果 / 连接 / 设置（1.9.0） ─────────────
+
+        static int CacheHeight()
+        {
+            var h = Settings.Current.CacheHeight;
+            return h > 0 ? h : 480;
+        }
+
+        static void CacheState(TcpClient client)
+        {
+            var ctx = Ctx();
+            lock (Gate) ApiServer.Write(client, 200, CachePipeline.Get(ctx, CacheHeight()));
+        }
+
+        static void CacheBuild(TcpClient client, string body)
+        {
+            var req = Parse<CacheReq>(body);
+            var ctx = Ctx();
+            int h = req != null && req.Height > 0 ? req.Height : CacheHeight();
+            lock (Gate) ApiServer.Write(client, 200, CachePipeline.Start(ctx, h));
+        }
+
+        static void CacheClear(TcpClient client)
+        {
+            var ctx = Ctx();
+            lock (Gate)
+            {
+                CachePipeline.Clear(ctx);
+                ApiServer.Write(client, 200, CachePipeline.Get(ctx, CacheHeight()));
+            }
+        }
+
+        static void ProxyBuild(TcpClient client, string body)
+        {
+            var req = Parse<IdReq>(body);
+            var ctx = Ctx();
+            MediaItem m;
+            lock (Gate) m = ctx.FindMaterial(req?.MaterialId ?? req?.Id);
+            if (m == null) { ApiServer.Write(client, 404, new { ok = false, error = "没找到素材" }); return; }
+            try
+            {
+                int h = req != null && req.Height > 0 ? req.Height : 480;
+                ProxyStore.Build(ctx, m, Math.Max(240, Math.Min(1080, h)));
+                ApiServer.Write(client, 200, new { ok = true, id = m.Id, building = true });
+            }
+            catch (Exception ex)
+            {
+                ApiServer.Write(client, 400, new { ok = false, error = ex.Message });
+            }
+        }
+
+        static void ProxyState(TcpClient client, string query)
+        {
+            var ctx = Ctx();
+            lock (Gate) ApiServer.Write(client, 200, ProxyStore.State(ctx, Query(query, "id")));
+        }
+
+        static void Effects(TcpClient client)
+        {
+            ApiServer.Write(client, 200, new { ok = true, effects = EffectCatalog.All });
+        }
+
+        /// <summary>把片段挂到另一个片段下面（link=true），或者解开（link=false）。
+        /// 挂上以后父片段平移，子片段跟着走；删父片段，子片段一起删。</summary>
+        static void ClipLink(TcpClient client, string body, bool link)
+        {
+            var req = Parse<LinkReq>(body);
+            var ctx = Ctx();
+            lock (Gate)
+            {
+                var clip = ctx.Timeline.FindClip(req?.Id);
+                if (clip == null) { ApiServer.Write(client, 404, new { ok = false, error = "没找到片段" }); return; }
+
+                if (!link)
+                {
+                    clip.ParentId = null;
+                    clip.Offset = 0;
+                }
+                else
+                {
+                    var parent = ctx.Timeline.FindClip(req?.ParentId);
+                    if (parent == null) { ApiServer.Write(client, 400, new { ok = false, error = "没找到父片段" }); return; }
+                    if (parent.Id == clip.Id) { ApiServer.Write(client, 400, new { ok = false, error = "不能挂在自己身上" }); return; }
+
+                    // 顺着父链往上走，遇到自己说明成环了，拒绝
+                    var p = parent;
+                    int guard = 0;
+                    while (p != null && guard++ < 128)
+                    {
+                        if (p.Id == clip.Id) { ApiServer.Write(client, 400, new { ok = false, error = "这样会绕成一个圈" }); return; }
+                        p = string.IsNullOrWhiteSpace(p.ParentId) ? null : ctx.Timeline.FindClip(p.ParentId);
+                    }
+
+                    clip.ParentId = parent.Id;
+                    clip.Offset = Math.Round(clip.Start - parent.Start, 3);
+                }
+                Save();
+                ApiServer.Write(client, 200, new { ok = true, clip, timeline = ctx.Timeline, length = ctx.Timeline.Length });
+            }
+        }
+
+        static void SettingsJsonGet(TcpClient client)
+        {
+            ApiServer.Write(client, 200, new { ok = true, path = Settings.JsonPath, json = Settings.ReadJson() });
+        }
+
+        static void SettingsJsonSet(TcpClient client, string body)
+        {
+            var req = Parse<JsonTextReq>(body);
+            try
+            {
+                Settings.WriteJson(req?.Json);
+                ApiServer.Write(client, 200, new { ok = true, json = Settings.ReadJson() });
+            }
+            catch (Exception ex)
+            {
+                ApiServer.Write(client, 400, new { ok = false, error = "JSON 没通过校验: " + ex.Message });
+            }
+        }
+
         // ───────────── 工具 ─────────────
 
         static T Parse<T>(string body) where T : class
@@ -1208,7 +1378,10 @@ namespace Quiddre
         public class ImportReq { public string Path { get; set; } public List<string> Paths { get; set; } }
         public class UploadReq { public string Name { get; set; } public string Data { get; set; } }
         public class ClipSetReq { public string TrackId { get; set; } public Clip Clip { get; set; } }
-        public class IdReq { public string Id { get; set; } public string MaterialId { get; set; } public List<string> Ids { get; set; } }
+        public class IdReq { public string Id { get; set; } public string MaterialId { get; set; } public List<string> Ids { get; set; } public int Height { get; set; } }
+        public class CacheReq { public int Height { get; set; } }
+        public class LinkReq { public string Id { get; set; } public string ParentId { get; set; } }
+        public class JsonTextReq { public string Json { get; set; } }
         public class SplitReq { public string Id { get; set; } public double At { get; set; } }
         public class TrackReq { public string Id { get; set; } public string Type { get; set; } public string Name { get; set; } public bool? Muted { get; set; } public bool? Hidden { get; set; } }
         public class PreviewReq { public int Width { get; set; } }

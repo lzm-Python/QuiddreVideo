@@ -72,6 +72,50 @@ namespace Quiddre
             return $",curves=master='0/{N(y0)} 0.25/{N(y25)} 0.5/{N(y50)} 0.75/{N(y75)} 1/{N(y100)}'";
         }
 
+        /// <summary>效果栈：按列表顺序拼成滤镜片段。每个效果只吃一个 amount，0 到 1，
+        /// 这样界面上一条滑杆就够，用户不用理解每个滤镜的参数名。</summary>
+        static string EffectChain(List<EffectSpec> fx)
+        {
+            if (fx == null || fx.Count == 0) return "";
+            var sb = new StringBuilder();
+            foreach (var e in fx)
+            {
+                if (e == null) continue;
+                var a = Math.Max(0, Math.Min(1, e.Amount));
+                if (a < 0.02) continue;
+                switch ((e.Type ?? "").Trim().ToLowerInvariant())
+                {
+                    case "blur":
+                        sb.Append($",gblur=sigma={N(0.4 + a * 11)}");
+                        break;
+                    case "glow":
+                        // ffmpeg 单链做不了真正的辉光（要 split 两路），用大半径反锐化加提亮近似，
+                        // 观感上接近柔光镜，成本低也不炸内存
+                        sb.Append($",unsharp=13:13:{N(a * 1.9)}:13:13:0,eq=brightness={N(a * 0.055)}");
+                        break;
+                    case "sharpen":
+                        sb.Append($",unsharp=5:5:{N(0.4 + a * 2.2)}");
+                        break;
+                    case "noise":
+                        sb.Append($",noise=alls={N(a * 60)}:allf=t+u");
+                        break;
+                    case "oldfilm":
+                        sb.Append($",curves=preset=vintage,noise=alls={N(8 + a * 22)}:allf=t+u,eq=saturation={N(0.75 - a * 0.35)}:contrast=1.05");
+                        break;
+                    case "vignette":
+                        sb.Append($",vignette=angle={N(0.45 + a * 0.95)}");
+                        break;
+                    case "dream":
+                        sb.Append($",gblur=sigma={N(a * 4)},eq=brightness={N(a * 0.10)}:saturation={N(1 + a * 0.35)}");
+                        break;
+                    case "tint":
+                        sb.Append($",colorbalance=rs={N(a * 0.28)}:bs={N(-a * 0.28)}");
+                        break;
+                }
+            }
+            return sb.ToString();
+        }
+
         public static RenderPlan Build(ProjectContext ctx, double t0, double t1, int outW, int outH,
             bool preview, string outputPath, string workDir, bool still = false, ExportOptions opt = null)
         {
@@ -200,6 +244,9 @@ namespace Quiddre
                     sb.Append($",unsharp=5:5:{N(Math.Min(1.5, c.Sharpen * 1.5))}");
                 if (c.Vignette > 0.01)
                     sb.Append($",vignette=angle={N(0.628 + Math.Min(1, c.Vignette) * 0.55)}");
+
+                // 效果栈接在调色之后：调色定基调，效果叠在上面
+                sb.Append(EffectChain(clip.Effects));
 
                 sb.Append(",format=rgba");
                 if (Math.Abs(clip.Rotation) > 0.01)

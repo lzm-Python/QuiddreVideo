@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Quiddre Video</title>
 <link rel="stylesheet" href="studio.css">
+<link rel="stylesheet" href="studio-pro.css">
 <script>
 /* 主题：先于渲染确定，避免闪白/闪黑 */
 (function () {
@@ -25,6 +26,12 @@
   <!-- 顶栏 -->
   <div id="top">
     <div class="brand"><span class="dot">Q</span>Quiddre Video<small id="verTag"></small></div>
+    <div class="pages" id="pageTabs">
+      <button data-page="edit" class="on">剪辑</button>
+      <button data-page="color">调色</button>
+      <button data-page="fx">特效</button>
+      <button data-page="deliver">交付</button>
+    </div>
     <button class="tbtn" id="btnNew">新建</button>
     <button class="tbtn" id="btnOpen">打开</button>
     <button class="tbtn" id="btnSave">保存</button>
@@ -32,7 +39,9 @@
     <button class="tbtn" id="btnCanvas">画布 ▾</button>
     <div class="spacer"></div>
     <div id="projName">—</div>
-    <button class="tbtn" id="btnPreview">生成预览</button>
+    <button class="tbtn cache" id="btnPreview" title="把整条时间线预渲成低清晰度缓存，播放就不卡了">缓存 —</button>
+    <button class="tbtn" id="btnCmd" title="Ctrl+K：所有功能都能搜出来">命令</button>
+    <button class="tbtn" id="btnSet" title="设置就是一个能改的 JSON 文件">设置</button>
     <button class="tbtn primary" id="btnExport">导出</button>
     <div class="seg" id="themeSeg">
       <button data-theme-set="dark" title="深色">深色</button>
@@ -91,6 +100,7 @@
         <div class="sect">画布</div>
         <div id="canvasInfo" style="color:var(--dim);font-size:12px">—</div>
       </div>
+      <div class="pane" id="pane-deliver"></div>
     </div>
   </div>
 
@@ -139,6 +149,7 @@
 
 <div id="toast"></div>
 <script src="studio.js"></script>
+<script src="studio-pro.js"></script>
 <script>
 /* ── 主题切换：本机记住 + 写进工程设置（换机器打开同一工程也一致） ── */
 (function () {

@@ -104,6 +104,31 @@ namespace Quiddre
         public static AppSettings Current = new AppSettings();
         static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Quiddre Video", "settings.json");
 
+        /// <summary>设置文件的绝对路径，界面上要把这个路径显示出来，用户才知道自己改的是哪一份。</summary>
+        public static string JsonPath => FilePath;
+
+        /// <summary>原样读出设置文件。文件不存在就现生成一份当前默认值，别让用户面对空白。</summary>
+        public static string ReadJson()
+        {
+            try
+            {
+                if (File.Exists(FilePath)) return File.ReadAllText(FilePath);
+            }
+            catch { }
+            return JsonSerializer.Serialize(Current, new JsonSerializerOptions { WriteIndented = true });
+        }
+
+        /// <summary>整份覆盖。先反序列化验证一遍，写不进去就别把文件搞坏。</summary>
+        public static void WriteJson(string json)
+        {
+            if (string.IsNullOrWhiteSpace(json)) throw new ArgumentException("内容为空");
+            var obj = JsonSerializer.Deserialize<AppSettings>(json);
+            if (obj == null) throw new ArgumentException("解析不出设置对象");
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+            File.WriteAllText(FilePath, json);
+            Load();
+        }
+
         public static void Load()
         {
             try

@@ -1,0 +1,587 @@
+/* Quiddre Video 1.9.0 —— 页面分工 / 预览缓存 / 效果栈 / 命令面板 / 代理 / 设置文本
+   这一层不改 kernel，只挂在原有界面上做事，所以老功能一条都不动。 */
+
+const $p = s => document.querySelector(s);
+const $$p = s => [...document.querySelectorAll(s)];
+
+/* ───────── 工作区记忆 ───────── */
+const WS = {
+  get(k, d) { try { const v = localStorage.getItem('qv-ws-' + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem('qv-ws-' + k, JSON.stringify(v)); } catch (e) { } }
+};
+
+/* ───────── 预览缓存 ───────── */
+S.cache = { state: 'stale', progress: 0, url: null, fingerprint: null, length: 0 };
+S.autoCache = WS.get('autoCache', true);
+
+function paintCache(c) {
+  if (c) S.cache = c;
+  const btn = $p('#btnPreview');
+  if (!btn) return;
+  const st = S.cache.state || 'stale';
+  const txt = st === 'ready' ? '缓存就绪'
+    : st === 'building' ? '缓存 ' + Math.round(S.cache.progress || 0) + '%'
+      : st === 'error' ? '缓存失败'
+        : '缓存 未建';
+  btn.textContent = txt;
+  btn.classList.toggle('ok', st === 'ready');
+  btn.classList.toggle('warn', st === 'building');
+  btn.title = st === 'ready'
+    ? '预览已预渲染，播放走缓存不会卡；改动后会自动重建'
+    : '点这里把整条时间线预渲成低清晰度缓存，播放就不卡了';
+}
+
+let cacheTimer = null, cachePolling = false, lastFp = null, sameCount = 0;
+
+async function refreshCache() {
+  try { paintCache(await api('/api/cache/state')); } catch (e) { }
+}
+
+async function buildCache(silent) {
+  if (cachePolling) return;
+  cachePolling = true;
+  try {
+    const r = await api('/api/cache/build', { height: 480 });
+    paintCache(r);
+    if (!silent) toast('开始预渲染预览缓存…', 2400);
+    clearInterval(cacheTimer);
+    cacheTimer = setInterval(async () => {
+      let c;
+      try { c = await api('/api/cache/state'); } catch (e) { return; }
+      paintCache(c);
+      if (c.state !== 'building') {
+        clearInterval(cacheTimer);
+        cachePolling = false;
+        if (c.state === 'ready') {
+          if (!silent) toast('缓存就绪，播放不会卡了', 2600);
+          if (S.playing) switchSource(true);
+        } else if (c.state === 'error') {
+          toast('缓存失败：' + (c.error || '未知原因'), 4000);
+        }
+      }
+    }, 800);
+  } catch (e) {
+    cachePolling = false;
+    toast('缓存失败：' + e.message, 4000);
+  }
+}
+
+/* 播放源切到缓存。fp 变化时重新加载，currentTime 对齐播放头 */
+async function switchSource(keepPlaying) {
+  const v = $p('#vid');
+  const c = S.cache;
+  if (!c || c.state !== 'ready' || !c.url) return false;
+
+  if (v.dataset.fp !== c.fingerprint || !v.src) {
+    v.src = c.url + '&v=' + encodeURIComponent(c.fingerprint);
+    v.load();
+    await new Promise(res => { v.onloadedmetadata = res; setTimeout(res, 4000); });
+    v.dataset.fp = c.fingerprint;
+  }
+  $p('#still').style.display = 'none';
+  v.style.display = 'block';
+  S.previewReady = true;
+  if (Math.abs(v.currentTime - S.t) > 0.15) {
+    try { v.currentTime = Math.max(0, Math.min(S.t, (v.duration || S.t))); } catch (e) { }
+  }
+  if (keepPlaying) {
+    try { await v.play(); S.playing = true; $p('#btnPlay').textContent = '❚❚'; } catch (e) { }
+  }
+  return true;
+}
+
+/* 接管播放：有缓存走缓存，没有就先渲一遍，不再实时合成 */
+async function togglePlayCache() {
+  const v = $p('#vid');
+  if (S.playing) {
+    v.pause(); S.playing = false; $p('#btnPlay').textContent = '▶';
+    return;
+  }
+  const c = S.cache;
+  if (!c || c.state !== 'ready') {
+    if (c && c.state === 'building') toast('缓存正在生成，到 ' + Math.round(c.progress || 0) + '% 了', 2600);
+    else { toast('先渲一遍预览缓存，之后播放就不卡了', 3200); buildCache(false); }
+    return;
+  }
+  await switchSource(false);
+  try {
+    await v.play();
+    S.playing = true;
+    $p('#btnPlay').textContent = '❚❚';
+  } catch (e) {
+    toast('浏览器拦了自动播放，再点一次播放键');
+  }
+}
+
+/* 每 3 秒看一次指纹：连续两次没变化、且不是播放中，就自动重建缓存 */
+setInterval(async () => {
+  if (!S.tl) return;
+  if (cachePolling) return;
+  let c;
+  try { c = await api('/api/cache/state'); } catch (e) { return; }
+  S.cache = c;
+  paintCache(c);
+  paintDeliver();
+  if (c.state === 'building') { buildCache(true); return; }
+  if (c.state === 'ready') { lastFp = c.fingerprint; sameCount = 0; return; }
+  if (c.fingerprint === lastFp) sameCount++; else { lastFp = c.fingerprint; sameCount = 1; }
+  if (S.autoCache && !S.playing && c.state === 'stale' && sameCount >= 2) {
+    sameCount = 0;
+    buildCache(true);
+  }
+}, 3000);
+
+/* ───────── 页面分工 ───────── */
+const PAGE_NAME = { edit: '剪辑', color: '调色', fx: '特效', deliver: '交付' };
+
+function setPage(p, quiet) {
+  if (!PAGE_NAME[p]) p = 'edit';
+  document.body.dataset.page = p;
+  $$p('#pageTabs button').forEach(b => b.classList.toggle('on', b.dataset.page === p));
+  WS.set('page', p);
+
+  if (p === 'deliver') {
+    renderDeliver();
+    return;
+  }
+  const want = p === 'color' ? 'color' : p === 'fx' ? 'fx' : 'base';
+  const b = $p(`.tabs button[data-pane="${want}"]`);
+  if (b) b.click();
+  if (!quiet) { /* 切页不打断什么，保持安静 */ }
+}
+
+$$p('#pageTabs button').forEach(b => b.onclick = () => setPage(b.dataset.page));
+
+/* ───────── 交付面板 ───────── */
+function deliverStats() {
+  if (!S.tl) return '—';
+  const clips = S.tl.tracks.reduce((n, t) => n + t.clips.length, 0);
+  const len = S.tl.tracks.reduce((m, t) => Math.max(m, ...t.clips.map(c => c.start + c.duration), 0), 0);
+  return `${S.tl.width}×${S.tl.height} · ${S.tl.fps}fps · ${len.toFixed(1)}s · ${clips} 片段 · ${S.mats.length} 素材`;
+}
+
+function renderDeliver() {
+  const box = $p('#pane-deliver');
+  if (!box) return;
+  const c = S.cache || {};
+  const st = c.state || 'stale';
+  const pct = Math.round(c.progress || 0);
+  box.innerHTML = `
+    <div class="sect">工程</div>
+    <div class="qstat" id="dStat">${esc(deliverStats())}</div>
+
+    <div class="sect">预览缓存</div>
+    <div class="qstat" id="dCacheStat" style="margin-bottom:8px">
+      状态：${st === 'ready' ? '就绪' : st === 'building' ? '生成中 ' + pct + '%' : st === 'error' ? '失败' : '未建'}
+      ${st === 'ready' ? '（播放走缓存，不会再卡）' : ''}
+    </div>
+    <div class="bar" id="dBar" style="display:${st === 'building' ? 'block' : 'none'}"><i style="width:${pct}%"></i></div>
+    <div class="btnrow">
+      <button class="btn gold" id="dCache">重建缓存</button>
+      <button class="btn ghost" id="dCacheAuto">自动重建：${S.autoCache ? '开' : '关'}</button>
+    </div>
+    <div class="btnrow"><button class="btn ghost" id="dCacheClear">清掉缓存文件</button></div>
+
+    <div class="sect">出片</div>
+    <div class="btnrow"><button class="btn gold" id="dExport">导出成片</button></div>
+    <div class="btnrow">
+      <button class="btn ghost" id="dMulti">多画幅</button>
+      <button class="btn ghost" id="dBatch">批量出片</button>
+    </div>
+
+    <div class="sect">工程与设置</div>
+    <div class="btnrow">
+      <button class="btn ghost" id="dJson">工程文本</button>
+      <button class="btn ghost" id="dSet">设置 JSON</button>
+    </div>
+    <div class="btnrow"><button class="btn ghost" id="dSave">保存工程</button></div>
+
+    <div class="sect">代理媒体</div>
+    <div style="color:var(--dim2);font-size:11px;line-height:1.6">
+      大文件（4K、长录屏）先在素材上右键生成 480p 代理，预览走代理、导出走原片。
+    </div>
+  `;
+
+  $p('#dCache').onclick = () => buildCache(false);
+  $p('#dCacheAuto').onclick = () => {
+    S.autoCache = !S.autoCache;
+    WS.set('autoCache', S.autoCache);
+    renderDeliver();
+    toast('自动重建缓存已' + (S.autoCache ? '打开' : '关闭'));
+  };
+  $p('#dCacheClear').onclick = async () => {
+    try { paintCache(await api('/api/cache/clear', {})); toast('缓存已清'); renderDeliver(); } catch (e) { toast(e.message); }
+  };
+  $p('#dExport').onclick = () => $p('#btnExport').click();
+  $p('#dMulti').onclick = () => { $p('#btnExport').click(); setTimeout(() => { const b = $$p('#mFooter .btn')[1]; if (b) b.click(); }, 60); };
+  $p('#dBatch').onclick = () => { try { batchDialog(); } catch (e) { toast('批量出片要先打开导出面板'); } };
+  $p('#dJson').onclick = () => $p('#btnJson').click();
+  $p('#dSet').onclick = openSettings;
+  $p('#dSave').onclick = async () => { try { await api('/api/save', {}); toast('已保存'); } catch (e) { toast(e.message); } };
+}
+
+/* 交付页只刷状态文字，不重建按钮，免得点一半被换掉 */
+function paintDeliver() {
+  if (document.body.dataset.page !== 'deliver') return;
+  const el = $p('#dStat');
+  if (el) el.textContent = deliverStats();
+  const cs = $p('#dCacheStat');
+  if (!cs) return;
+  const c = S.cache || {};
+  const st = c.state || 'stale';
+  const pct = Math.round(c.progress || 0);
+  cs.textContent = '状态：' + (st === 'ready' ? '就绪（播放走缓存，不会再卡）'
+    : st === 'building' ? '生成中 ' + pct + '%'
+      : st === 'error' ? '失败' : '未建');
+  const bar = $p('#dBar');
+  if (bar) {
+    bar.style.display = st === 'building' ? 'block' : 'none';
+    const i = bar.firstElementChild;
+    if (i) i.style.width = pct + '%';
+  }
+}
+
+/* ───────── 效果栈 ───────── */
+let EFFECTS = [
+  { key: 'blur', name: '模糊', desc: '整体柔化，回忆、梦境开场用' },
+  { key: 'glow', name: '辉光', desc: '高光外扩，人像和夜景提气' },
+  { key: 'sharpen', name: '锐化', desc: '拉细节，救被压糊的素材' },
+  { key: 'noise', name: '噪点', desc: '加胶片颗粒，掩盖低码率色块' },
+  { key: 'oldfilm', name: '老电影', desc: '褪色加颗粒，一秒回到八十年代' },
+  { key: 'vignette', name: '暗角', desc: '四周压暗，视线收到中间' },
+  { key: 'dream', name: '梦幻', desc: '轻糊加提亮加饱和，短视频常用' },
+  { key: 'tint', name: '暖调', desc: '整体偏暖，食物和夕阳片好看' }
+];
+api('/api/effects').then(r => { if (r && r.effects && r.effects.length) EFFECTS = r.effects; }).catch(() => { });
+
+function mountStack() {
+  const pane = $p('#pane-fx');
+  if (!pane || $p('#fxWrap')) return;
+  const c = typeof sel === 'function' ? sel() : null;
+  if (!c) return;
+  c.effects = c.effects || [];
+
+  const wrap = document.createElement('div');
+  wrap.id = 'fxWrap';
+  wrap.innerHTML = `
+    <div class="sect">效果栈<span class="hint">可叠加多层，从上到下依次生效</span></div>
+    <div id="fxList"></div>
+    <div class="chiprow" id="fxAdd"></div>
+    <div class="hr"></div>
+  `;
+  pane.insertBefore(wrap, pane.firstChild);
+
+  $p('#fxAdd').innerHTML = EFFECTS.map(e =>
+    `<div class="chip fx-add" data-k="${e.key}" title="${esc(e.desc || '')}">＋ ${esc(e.name)}</div>`).join('');
+
+  renderStackList(c);
+
+  $p('#fxAdd').querySelectorAll('.fx-add').forEach(ch => ch.onclick = () => {
+    c.effects.push({ type: ch.dataset.k, amount: 0.35 });
+    renderStackList(c);
+    commit();
+    toast('加了「' + (EFFECTS.find(x => x.key === ch.dataset.k) || {}).name + '」，拖滑杆调强弱');
+  });
+}
+
+function renderStackList(c) {
+  const box = $p('#fxList');
+  if (!box) return;
+  if (!c.effects || !c.effects.length) {
+    box.innerHTML = '<div style="color:var(--dim2);font-size:11px;margin:2px 0 8px">还没有叠加效果。下面点一个加进来。</div>';
+    return;
+  }
+  box.innerHTML = c.effects.map((e, i) => {
+    const meta = EFFECTS.find(x => x.key === e.type) || { name: e.type, desc: '' };
+    return `<div class="fxrow" data-i="${i}">
+      <div class="fxname">${esc(meta.name)}<span class="fxctl"><b data-mv="-1">↑</b><b data-mv="1">↓</b><b data-rm="1">×</b></span></div>
+      <input type="range" min="0" max="1" step="0.01" value="${e.amount}" data-a="${i}">
+      <span class="val">${(e.amount || 0).toFixed(2)}</span>
+    </div>`;
+  }).join('');
+
+  box.querySelectorAll('input[data-a]').forEach(inp => {
+    inp.oninput = () => {
+      const i = +inp.dataset.a;
+      c.effects[i].amount = Math.round(parseFloat(inp.value) * 100) / 100;
+      inp.parentElement.querySelector('.val').textContent = c.effects[i].amount.toFixed(2);
+    };
+    inp.onchange = () => commit();
+  });
+  box.querySelectorAll('[data-rm]').forEach(b => b.onclick = () => {
+    c.effects.splice(+b.closest('.fxrow').dataset.i, 1);
+    renderStackList(c); commit();
+  });
+  box.querySelectorAll('[data-mv]').forEach(b => b.onclick = () => {
+    const i = +b.closest('.fxrow').dataset.i, d = +b.dataset.mv, j = i + d;
+    if (j < 0 || j >= c.effects.length) return;
+    const t = c.effects[i]; c.effects[i] = c.effects[j]; c.effects[j] = t;
+    renderStackList(c); commit();
+  });
+}
+
+/* 属性面板每次重绘都会清掉注入的节点，用观察者补回去 */
+(function watchPanes() {
+  const fx = $p('#pFx');
+  if (fx) new MutationObserver(() => {
+    if (!$p('#fxWrap')) setTimeout(mountStack, 0);
+  }).observe(fx, { childList: true });
+
+  const base = $p('#pBase');
+  if (base) new MutationObserver(() => { if (!$p('#linkBox')) setTimeout(mountLinkBox, 0); }).observe(base, { childList: true });
+
+  const tracks = $p('#tracks');
+  if (tracks) new MutationObserver(() => decorateLinks()).observe(tracks, { childList: true });
+})();
+
+/* ───────── 片段连接 ───────── */
+function mountLinkBox() {
+  const base = $p('#pBase');
+  const c = typeof sel === 'function' ? sel() : null;
+  if (!base || !c || $p('#linkBox')) return;
+  const parent = c.parentId ? (typeof findClip === 'function' ? findClip(c.parentId) : null) : null;
+  const box = document.createElement('div');
+  box.id = 'linkBox';
+  box.innerHTML = `
+    <div class="hr"></div>
+    <div class="sect">连接</div>
+    <div style="color:var(--dim2);font-size:11px;margin-bottom:6px">
+      ${parent ? '挂在「' + esc(parent.name || '片段') + '」下面，父片段移动它跟着走，父片段删除它一起没。' : '挂到同一轨道的前一个片段下面，之后挪主片它自动跟着。'}
+    </div>
+    <div class="btnrow">
+      <button class="btn ghost" id="lnkSet">${parent ? '换挂一个' : '挂到上一片段'}</button>
+      <button class="btn ghost" id="lnkOff" ${parent ? '' : 'disabled'}>解除</button>
+    </div>
+  `;
+  base.appendChild(box);
+
+  $p('#lnkSet').onclick = async () => {
+    const tr = S.tl.tracks.find(t => t.clips.some(x => x.id === c.id));
+    if (!tr) return;
+    const prev = tr.clips
+      .filter(x => x.id !== c.id && x.start + x.duration <= c.start + 0.05)
+      .sort((a, b) => (a.start + a.duration) - (b.start + b.duration))
+      .pop();
+    if (!prev) return toast('这条轨道前面没有片段可挂');
+    try {
+      const r = await api('/api/clip/link', { id: c.id, parentId: prev.id });
+      S.tl = r.timeline; renderTL(); renderProps(); saveSoon();
+      toast('已挂到「' + (prev.name || '片段') + '」下面');
+    } catch (e) { toast(e.message); }
+  };
+  $p('#lnkOff').onclick = async () => {
+    try {
+      const r = await api('/api/clip/unlink', { id: c.id });
+      S.tl = r.timeline; renderTL(); renderProps(); saveSoon();
+      toast('已解除连接');
+    } catch (e) { toast(e.message); }
+  };
+}
+
+function decorateLinks() {
+  $$p('#tracks .clip').forEach(el => {
+    let c = null;
+    try { c = findClip(el.dataset.id); } catch (e) { }
+    el.classList.toggle('linked', !!(c && c.parentId));
+  });
+}
+
+/* ───────── 命令面板 ───────── */
+const CMDS = [
+  { t: '剪辑页', g: '页面', k: '剪辑 编辑 timeline', fn: () => setPage('edit') },
+  { t: '调色页', g: '页面', k: '调色 color grade', fn: () => setPage('color') },
+  { t: '特效页', g: '页面', k: '特效 effect', fn: () => setPage('fx') },
+  { t: '交付页', g: '页面', k: '交付 deliver export', fn: () => setPage('deliver') },
+  { t: '重建预览缓存', g: '预览', k: '缓存 cache 卡顿 预览 render', fn: () => buildCache(false) },
+  { t: '清掉缓存文件', g: '预览', k: '缓存 cache 清理', fn: async () => { paintCache(await api('/api/cache/clear', {})); toast('缓存已清'); } },
+  { t: '导出成片', g: '出片', k: '导出 export mp4', fn: () => $p('#btnExport').click() },
+  { t: '批量出片', g: '出片', k: '批量 batch 表格', fn: () => { $p('#btnExport').click(); setTimeout(() => { const b = $$p('#mFooter .btn')[1]; if (b) b.click(); }, 60); } },
+  { t: '清理口播去停顿', g: '工具', k: 'ai 停顿 口播 cleanup', fn: () => $p('#aiCleanup') && $p('#aiCleanup').click() },
+  { t: '定格当前画面', g: '工具', k: '定格 freeze 截图', fn: () => $p('#btnFreeze').click() },
+  { t: '加一段文字', g: '工具', k: '文字 text 字幕', fn: () => $p('#btnAddText').click() },
+  { t: '分割片段', g: '工具', k: '分割 split 剪切', fn: () => $p('#btnSplit').click() },
+  { t: '删除片段', g: '工具', k: '删除 delete', fn: () => $p('#btnDel').click() },
+  { t: '保存工程', g: '工程', k: '保存 save', fn: () => $p('#btnSave').click() },
+  { t: '工程文本（直接改 JSON）', g: '工程', k: 'json 工程 文本', fn: () => $p('#btnJson').click() },
+  { t: '设置（JSON）', g: '工程', k: '设置 settings json 参数', fn: () => openSettings() },
+  { t: '切换深色/浅色', g: '界面', k: '主题 theme 深浅', fn: () => { const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; window.qvTheme && window.qvTheme(t, true); } },
+  { t: '打开工程', g: '工程', k: '打开 open', fn: () => $p('#btnOpen').click() },
+  { t: '新建工程', g: '工程', k: '新建 new', fn: () => $p('#btnNew').click() },
+  { t: '当前片段加「模糊」', g: '效果', k: '效果 模糊 blur', fn: () => addEffectToSel('blur') },
+  { t: '当前片段加「老电影」', g: '效果', k: '效果 老电影 oldfilm', fn: () => addEffectToSel('oldfilm') },
+  { t: '给选中素材生成代理', g: '素材', k: '代理 proxy 卡', fn: () => buildProxyForSel() }
+];
+
+function addEffectToSel(key) {
+  const c = typeof sel === 'function' ? sel() : null;
+  if (!c) return toast('先选中一个片段');
+  c.effects = c.effects || [];
+  c.effects.push({ type: key, amount: 0.35 });
+  setPage('fx'); renderProps(); commit();
+  toast('已加到效果栈');
+}
+
+async function buildProxyForSel() {
+  const c = typeof sel === 'function' ? sel() : null;
+  const m = c && S.mats.find(x => x.id === c.materialId);
+  if (!m) return toast('先选中带画面的片段');
+  try {
+    await api('/api/proxy/build', { materialId: m.id });
+    toast('代理在后台生成，好了以后预览自动用它', 3200);
+  } catch (e) { toast(e.message); }
+}
+
+let cmdSel = 0, cmdRows = [];
+
+function openCmd() {
+  if ($p('#cmdMask')) return;
+  const d = document.createElement('div');
+  d.id = 'cmdMask';
+  d.innerHTML = `<div id="cmdBox">
+    <input id="cmdInput" placeholder="输入功能名，回车执行（Esc 关掉）" autocomplete="off">
+    <div id="cmdList"></div>
+    <div id="cmdFoot"><span>↑↓ 选择</span><span>Enter 执行</span><span>Esc 关闭</span></div>
+  </div>`;
+  document.body.appendChild(d);
+  d.onclick = e => { if (e.target.id === 'cmdMask') closeCmd(); };
+  const inp = $p('#cmdInput');
+  inp.oninput = () => paintCmd(inp.value);
+  inp.onkeydown = e => {
+    if (e.key === 'Escape') { closeCmd(); return; }
+    if (e.key === 'ArrowDown') { e.preventDefault(); cmdSel = Math.min(cmdRows.length - 1, cmdSel + 1); paintCmd(inp.value, true); }
+    if (e.key === 'ArrowUp') { e.preventDefault(); cmdSel = Math.max(0, cmdSel - 1); paintCmd(inp.value, true); }
+    if (e.key === 'Enter') {
+      const row = cmdRows[cmdSel];
+      if (row) { closeCmd(); setTimeout(() => { try { row.fn(); } catch (err) { toast(err.message); } }, 30); }
+    }
+  };
+  paintCmd('');
+  setTimeout(() => inp.focus(), 30);
+}
+
+function paintCmd(q, keep) {
+  const s = (q || '').trim().toLowerCase();
+  cmdRows = CMDS.filter(c => !s || (c.t + ' ' + c.k + ' ' + c.g).toLowerCase().includes(s));
+  if (!keep) cmdSel = 0;
+  if (cmdSel >= cmdRows.length) cmdSel = Math.max(0, cmdRows.length - 1);
+  $p('#cmdList').innerHTML = cmdRows.length
+    ? cmdRows.map((c, i) => `<div class="cmdrow ${i === cmdSel ? 'on' : ''}" data-i="${i}">
+        <span class="g">${esc(c.g)}</span><span class="t">${esc(c.t)}</span></div>`).join('')
+    : '<div class="cmdempty">没有匹配的功能</div>';
+  $$p('#cmdList .cmdrow').forEach(el => {
+    el.onclick = () => { const c = cmdRows[+el.dataset.i]; closeCmd(); setTimeout(() => c.fn(), 30); };
+    el.onmouseenter = () => { cmdSel = +el.dataset.i; $$p('#cmdList .cmdrow').forEach(x => x.classList.toggle('on', x === el)); };
+  });
+}
+
+function closeCmd() { const d = $p('#cmdMask'); if (d) d.remove(); }
+
+/* ───────── 设置（JSON） ───────── */
+async function openSettings() {
+  try {
+    const r = await api('/api/settings/json');
+    openModal('设置', `
+      <div style="color:var(--dim);font-size:12px;margin-bottom:8px;line-height:1.6">
+        设置就是一个能直接改的 JSON 文件，改完点保存，内核会先校验再落盘。<br>
+        <span style="color:var(--dim2);word-break:break-all">${esc(r.path)}</span>
+      </div>
+      <textarea id="setJson" rows="18" style="width:100%;font-family:ui-monospace,Menlo,monospace;font-size:12px"></textarea>
+      <div style="color:var(--dim2);font-size:11px;margin-top:6px">
+        常用项：proxyOnImport（导入即生成代理）、autoCache（自动重建缓存）、cacheHeight（缓存高度）、cacheDays（缓存保留天数）
+      </div>
+    `, [
+      { t: '关闭', cls: 'btn ghost' },
+      {
+        t: '保存', cls: 'btn gold', fn: async () => {
+          const el = $p('#setJson');
+          if (!el) return;
+          const rs = await api('/api/settings/json', { json: el.value });
+          toast('设置已保存并生效');
+          refreshCache();
+        }
+      }
+    ]);
+    $p('#setJson').value = r.json;
+  } catch (e) { toast(e.message, 4000); }
+}
+
+/* ───────── 素材右键：代理 ───────── */
+function miniMenu(x, y, items) {
+  const old = $p('#miniMenu'); if (old) old.remove();
+  const d = document.createElement('div');
+  d.id = 'miniMenu';
+  d.style.left = Math.min(x, window.innerWidth - 220) + 'px';
+  d.style.top = Math.min(y, window.innerHeight - 40 - items.length * 32) + 'px';
+  d.innerHTML = items.map((it, i) => `<div class="mi" data-i="${i}">${esc(it.t)}</div>`).join('');
+  document.body.appendChild(d);
+  d.querySelectorAll('.mi').forEach(el => el.onclick = async () => {
+    const it = items[+el.dataset.i];
+    d.remove();
+    if (it.fn) { try { await it.fn(); } catch (e) { toast(e.message); } }
+  });
+  setTimeout(() => {
+    const close = ev => { if (!d.contains(ev.target)) { d.remove(); document.removeEventListener('mousedown', close); } };
+    document.addEventListener('mousedown', close);
+  }, 10);
+}
+
+(function bindMatMenu() {
+  const list = $p('#matList');
+  if (!list) return;
+  list.addEventListener('contextmenu', e => {
+    const card = e.target.closest('.mat');
+    if (!card) return;
+    e.preventDefault();
+    const id = card.dataset.id;
+    const m = S.mats.find(x => x.id === id);
+    const items = [
+      {
+        t: (m && m.proxyPath) ? '重新生成代理 480p' : '生成代理 480p',
+        fn: async () => { await api('/api/proxy/build', { materialId: id }); toast('代理后台生成中，完成后预览自动走代理', 3200); }
+      },
+      {
+        t: '查看代理状态',
+        fn: async () => {
+          const s = await api('/api/proxy/state?id=' + encodeURIComponent(id));
+          toast(s.ready ? '代理已就绪 ' + (s.height || 480) + 'p' : (s.building ? '正在生成…' : '还没有代理'), 3200);
+        }
+      },
+      { t: '加到时间线', fn: () => { card.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })); } }
+    ];
+    miniMenu(e.clientX, e.clientY, items);
+  });
+})();
+
+/* ───────── 启动 ───────── */
+(function bootPro() {
+  const qp = new URLSearchParams(location.search || '');
+  const savedPage = qp.get('page') || WS.get('page', 'edit');
+  setPage(savedPage, true);
+  const z = WS.get('pps', 0);
+  if (z && $p('#zoom')) { S.pps = z; $p('#zoom').value = z; setTimeout(() => { try { renderTL(); } catch (e) { } }, 200); }
+  $p('#zoom').addEventListener('input', () => WS.set('pps', S.pps));
+
+  // 顶栏按钮
+  const bp = $p('#btnPreview'); if (bp) bp.onclick = () => buildCache(false);
+  const bc = $p('#btnCmd'); if (bc) bc.onclick = openCmd;
+  const bs = $p('#btnSet'); if (bs) bs.onclick = openSettings;
+
+  // 播放键与空格都走缓存逻辑
+  const play = $p('#btnPlay'); if (play) play.onclick = togglePlayCache;
+  try { window.togglePlay = togglePlayCache; } catch (e) { }
+
+  setTimeout(refreshCache, 500);
+  setTimeout(() => { try { decorateLinks(); } catch (e) { } }, 800);
+  if (qp.get('cmd') === '1') setTimeout(openCmd, 700);
+})();
+
+/* 全局快捷键：Ctrl+K / Ctrl+P 命令面板 */
+document.addEventListener('keydown', e => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'k' || e.key === 'K' || e.key === 'p' || e.key === 'P')) {
+    e.preventDefault();
+    openCmd();
+  }
+  if (e.key === 'Escape' && $p('#cmdMask')) closeCmd();
+}, true);
+
+/* 主题换色时按钮样式要跟着变，交给 CSS 变量即可，这里不用管 */

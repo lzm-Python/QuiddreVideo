@@ -2,6 +2,23 @@
 
 一个参考剪映专业版架构思路做的视频剪辑软件，C# + FFmpeg，开源、非商用。
 
+## 下载
+
+最新版 **1.9.0**，见 [Releases](https://github.com/lzm-Python/QuiddreVideo/releases/latest)。每个平台两种装法：绿色版解压即用，安装版带开始菜单与卸载。
+
+| 包 | 说明 | 体积 |
+| --- | --- | --- |
+| `QuiddreVideo-1.9.0-win-x64-green.zip` | Windows 64 位绿色版，解压双击 `QuiddreVideo.exe` | 19.2 MB |
+| `QuiddreVideo-1.9.0-win-x64-setup.exe` | Windows 64 位安装版 | 19.3 MB |
+| `QuiddreVideo-1.9.0-win-x86-green.zip` | Windows 32 位绿色版，纯 32 位系统可用 | 34.8 MB |
+| `QuiddreVideo-1.9.0-win-x86-setup.exe` | Windows 32 位安装版 | 34.8 MB |
+| `QuiddreVideo-1.9.0-linux-x64.deb` | Linux 完整版，自带 .NET 运行时 | — |
+| `QuiddreVideo-1.9.0-linux-x64.tar.gz` | Linux 完整版，解压运行 | — |
+| `QuiddreVideo-1.9.0-linux-x64-lite.deb` | Linux 轻量版，依赖系统 .NET 8 | — |
+| `QuiddreVideo-1.9.0-linux-x64-lite.tar.gz` | Linux 轻量版，解压运行 | — |
+
+Windows 版需要 [.NET 8 Desktop Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)。32 位包体积大是因为里面塞的是真正的 32 位 ffmpeg，纯 32 位系统只能用这个。
+
 两种形态，同一套工程格式：
 
 | | Windows 桌面版 | Linux 版 / 网页版 |
@@ -13,31 +30,6 @@
 > 内核与界面是分开的：时间线、渲染图、工程存盘全在 `quiddre-core` 里，
 > 网页界面只是通过 `http://127.0.0.1:18923/api/*` 操作它。
 > 所以 Windows 版也能用同一个网页界面，两边打开同一个工程目录即可互换。
-
-## 下载
-
-全部发行包在 [Releases](https://github.com/lzm-Python/QuiddreVideo/releases/latest) 里，一个版本八个文件。
-
-**Windows 64 位**（绝大多数电脑）
-- `QuiddreVideo-1.8.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
-- `QuiddreVideo-1.8.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
-
-**Windows 32 位**（老机器 / 32 位系统）
-- `QuiddreVideo-1.8.0-win-x86-setup.exe` 安装版 23.1 MB
-- `QuiddreVideo-1.8.0-win-x86-green.zip` 绿色版 23.1 MB
-
-32 位包内置的 ffmpeg 是 64 位版本，在 64 位 Windows 上跑 32 位程序时可以正常调用；如果系统本身是纯 32 位，请自备 32 位 `ffmpeg.exe` 放进 `tools` 覆盖。
-
-**Linux**
-- `QuiddreVideo-1.8.0-linux-x64.deb` 完整安装包 25.8 MB，自带 ffmpeg
-- `QuiddreVideo-1.8.0-linux-x64-lite.deb` 轻量安装包 0.15 MB，用系统 ffmpeg
-- `QuiddreVideo-1.8.0-linux-x64.tar.gz` 绿色版 30.3 MB
-- `QuiddreVideo-1.8.0-linux-x64-lite.tar.gz` 轻量绿色版 0.16 MB
-
-**运行时**
-Windows 版依赖 .NET 8 桌面运行时，32 位和 64 位是两套独立的包，装错版本会起不来：
-64 位包配 `Windows x64`，32 位包配 `Windows x86`。下载地址 <https://dotnet.microsoft.com/download/dotnet/8.0>。
-安装程序启动时会先检测，缺了会提示并给出下载页。
 
 ## 它和剪映的关系
 
@@ -65,9 +57,18 @@ Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 G
 - 位置 X/Y、缩放、旋转、不透明度
 - 调色 8 项：亮度 / 对比度 / 饱和度 / 色温 / 高光 / 阴影 / 锐化 / 暗角
 - 9 种滤镜预设：原片 / 清晰 / 暖阳 / 冷调 / 电影 / 黑白 / 复古 / 鲜亮 / 褪色
-- 4 种转场：叠化 / 左滑 / 上滑 / 下滑（4.1 版 FFmpeg 没有 xfade，滑动用 overlay 位移 + alpha 渐入手写）
+- 12 种转场：叠化 / 左滑 / 右滑 / 上滑 / 下滑 / 放大 / 缩小 / 白闪 / 黑场 / 甩入 / 弹入 / 斜切
+- 混合模式 6 种：正常 / 滤色 / 正片叠底 / 叠加 / 柔光 / 差值
+- 效果栈：一个片段可叠 8 种效果（模糊、发光、锐化、噪点、老电影、暗角、梦幻、暖调），可调强度、可排序、可开关
+- 倒放、水平/上下翻转、0.1×～8× 任意倍速
 - 固定区域去水印（`delogo`，按 0–1 相对画面比例框选）
 - 淡入淡出
+
+**预览（1.9.0 重做）**
+- 预览缓存：整条时间线一次预渲成低清文件，播放全程不换源、不卡、不跳秒
+- 改完时间线自动重建缓存（可在设置里关掉），只留最近 3 份
+- 代理媒体：给单个素材生成 480p 代理，4K 素材也能在时间线上拖着走
+- 片段连接：字幕、贴纸挂在主片段下面，主片段一挪它跟着挪，删主片段连子片段一起删
 
 **文字**
 - 内容、字号、颜色、纵向位置、加粗、描边（宽度+颜色）、底色块（内边距），中文用系统黑体渲染
@@ -77,8 +78,16 @@ Quiddre Video 复刻的是**工程结构与交互逻辑**，渲染不是自研 G
 - 降噪（`afftdn`）、变声（`asetrate` + `atempo` 回正时长）、多轨混音自动做音量补偿
 
 **导出**
-- 跟随项目 / 1080p / 720p / 4K，24/30/60fps，CRF 16/20/26
+- 跟随项目 / 1080p / 720p / 4K，24/30/60fps，CRF 16/20/26，四档编码速度
+- 一次出多画幅：9:16 / 16:9 / 1:1 / 4:5
+- 批量出片：工程当模板，表格逐行替换文字出多条
 - 视频 H.264，音频 AAC，`+faststart`
+
+**界面（1.9.0）**
+- 四页面分工：剪辑 / 调色 / 特效 / 交付，每页只留该看的控件
+- 命令面板：`Ctrl+K` 或 `Ctrl+P` 搜关键词直接执行
+- 深色 / 浅色一键切换，工作区状态（停在哪页、缩放、自动缓存开关）自动记住
+- 设置即文本：设置就是 `%APPDATA%\Quiddre Video\settings.json`，可以直接改
 
 **AI（本地，不联网）**
 - 语音转字幕：Whisper.net + ggml 模型，识别结果直接铺到文字轨
@@ -166,35 +175,6 @@ upx --best tools\ffmpeg.exe
 
 FFmpeg 放在 `tools/` 下即可，也可以在"设置"里指定外部路径。要求 ffmpeg 带 `libx264`、`drawtext`、`loudnorm/atempo` 等常用滤镜；本项目自带的是 4.1.0 静态版（约 61MB，是全包最大的一块）。不依赖 ffprobe：媒体探测直接解析 `ffmpeg -hide_banner -i <file>` 的文本输出。
 
-## 安装器与打包
-
-Windows 的安装程序不是 Inno Setup / NSIS 打的，是 `setup/Installer.cs` 用 `csc.exe` 直接编的自研安装器，产物 20~30KB + 内嵌 payload。
-
-它同时是卸载器：带 `/uninstall` 参数运行就是卸载流程，装完会在程序目录放一个 22KB 的 `uninstall.exe`（同一份源码用 `/define:UNINSTALL_ONLY` 条件编译出来，避免把 20MB 的安装包复制一份进去）。
-
-支持的命令行：
-
-```
-Setup.exe                 图形安装
-Setup.exe /S              静默安装
-Setup.exe /DIR=D:\Path    指定目录
-Setup.exe /noshortcut     不建快捷方式
-Setup.exe /uninstall      卸载
-```
-
-编译（64 位）：
-
-```powershell
-csc /target:winexe /win32icon:setup\quiddre.ico `
-    /resource:payload-x64.zip,payload `
-    /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-    /out:QuiddreVideo-1.7.0-win-x64-setup.exe setup\Installer.cs
-```
-
-32 位再加 `/define:X86BUILD`，它决定运行时检测查的是 x64 还是 x86 的 .NET，以及 payload 对应的架构。
-
-`payload-*.zip` 就是把发布目录打成的 zip，安装器运行时解压到目标目录。绿色版就是同一个目录直接压 zip，不经过安装器。
-
 ## 对外接口
 
 给别的程序（比如 Agnes 工作台）调用的一套本地服务，让外部程序可以"建工程 → 后台出片"，不必打开界面。
@@ -231,51 +211,27 @@ QuiddreVideo.exe --selftest
 
 ## 已知限制
 
-- 预览是"渲染成代理块再播放"，不是实时 GPU 合成：改一下参数要等几秒重新出块
-- 转场只有叠化 / 左滑 / 上滑 / 下滑 4 种，没有缩放、闪白、故障这些
+- 预览是"渲染成低清缓存再播放"，不是实时 GPU 合成：改一下参数要等缓存重建（62 秒的工程约 6 秒）
 - 不支持关键帧动画、蒙版、曲线变速、多时间线嵌套
 - 素材文件被移动或删除后不会自动找回：素材库会标红"文件缺失"，导出前会提示
 - 语音转字幕需要先下载 Whisper 模型（约 142MB），首次使用在 AI 工具里点下载
 - 只做了中文界面、中文默认字体（黑体）
+- 32 位包内置 32 位 ffmpeg，包体比 64 位大（约 34MB 对 19MB）：32 位 ffmpeg 本身就被 UPX 压不动
 
 ## 更新记录
 
-### 1.8.0 — 补功能：12 种转场、混合模式、定格、多画幅、批量出片
-
-这一版是把「剪映有、我们没有」的部分补上，另外加了四个剪映本身没有的。
-
-**转场 6 → 12**：右滑、急速甩、弹入、斜切、黑场、闪白。放大重做成推近登场，
-黑场改成先压黑再淡入，原来转场逻辑里靠 alpha 淡入一把梭的问题解决了。
-12 种都在三秒素材上单独渲染验证过。
-
-**混合模式**：滤色、正片叠底、叠加、柔光、差值、去色。片段铺满渲染区间时走真 blend，
-其余情况退化成普通叠加。
-
-**画面与声音**：倒放、水平/上下翻转；倍速从 0.25–4 放宽到 0.1–8 并加快捷档；
-声音淡入淡出与画面淡入淡出拆成两组参数。
-
-**定格**：工具条一键把当前画面做成 3 秒图片片段，不用先导出图片再导入。
-
-**导出**：帧率、码率、编码速度可调，支持 GIF。
-
-**四个剪映没有的**
-- 一次出多画幅：勾 9:16 / 16:9 / 1:1 / 4:5，一次跑完各出一条
-- 批量出片：工程当模板，粘表格，`{{标题}}` 逐行替换，一行一条，跑完还原模板
-- 清理口播：按停顿切开、删静音段、后面片段自动左移
-- 工程文本：project.json / timeline.json 直接改，写错会被拒
-
-**其他**：预览画面可直接拖动定位；页面支持 `?sel=片段id&pane=fx` 定位。
-
-
-**1.7.0**
-- 换：界面整体重做，不再照着剪映的骨架抄。顶栏、素材库、画布、属性、播放条、时间线各自成块，靠圆角、边框和阴影浮起来，不再拿一条分割线硬切
-- 加：深色 / 浅色两套主题，右上角一键切。主题写进工程的 project.json（uiTheme），换台电脑打开同一个工程还是同一个主题；地址后带 `?theme=light` 也能指定
-- 加：`POST /api/ui/theme` 接口，桌面壳和网页都能改主题
-- 修：属性滑杆初始化时右侧空着不显示数值，拖动时看不见具体数
-- 修：超长的素材名（AI 生成的文件名一长串）把右侧面板撑爆，现在最多占 4 行
-- 修：窗口窄到 1280 时顶栏挤成一团，项目名自动收起，导出和主题按钮不被压扁
-- 修：浅色主题下片段文字压在缩略图上读不清，加了遮罩渐变
-- Linux 版这版追平 Windows：内核挂同一套 `/api` 与同一个 studio 页面，不再是旧的那张 agnes 页
+**1.9.0**
+- 加：预览缓存。把整条时间线一次预渲成 480p 缓存文件，播放只播这一个文件，从根本上解决"播一会儿就卡、然后跳好几秒"。62 秒工程 6 秒渲完，5.5MB
+- 加：自动重建缓存。指纹（片段/参数/效果的 SHA1 前 16 位）变了才重建，连续两次探测稳定且空闲才动手，避免边改边渲
+- 加：代理媒体。素材可生成 480p 代理，`/api/file?proxy=1` 自动换成代理播放；后台任务，防重复提交
+- 加：效果栈。8 种效果可叠加、可调强度、可排序，插在调色之后统一进滤镜链
+- 加：四页面分工（剪辑 / 调色 / 特效 / 交付），`?page=` 可深链，工作区状态记在本地
+- 加：片段连接。字幕挂到主片段下，父片段移动子片段同幅跟随；父子成环会被拒绝并提示
+- 加：命令面板。`Ctrl+K` / `Ctrl+P`，24 条命令，↑↓ 选择、回车执行、模糊匹配
+- 加：设置即文本。设置文件可直接改，改完热生效
+- 加：交付页。工程统计、缓存状态、出片 / 工程 / 代理三块操作集中在一页
+- 改：删除片段改为级联删除子孙片段，返回删除数量
+- 改：32 位包内置真正的 32 位 ffmpeg，纯 32 位系统可用（体积因此涨到约 35MB）
 
 **1.5.1**
 - 修：预览画面被挤在左边一小条、右边空一大块。承载画面的控件用错了拉伸方式，等比缩放被套了两层，第二次把画面又缩窄了一半。改成由画刷统一控制等比，画面现在居中且铺满可用高度
@@ -315,7 +271,7 @@ QuiddreVideo.exe --selftest
 - 加：自检增加"效果矩阵"，9 预设 + 4 转场 + 全参数调色 + 降噪变声逐条渲染校验
 
 
-## 1.6.0 Linux 版 / 网页版
+## 1.5.1 Linux 版 / 网页版
 
 - 加：跨平台内核 `QuiddreCore`（net8.0），复用全部纯逻辑源码，Windows / Linux 一次编译
 - 加：网页版编辑器（`pages/studio.html` / `studio.css` / `studio.js`），素材库、多轨时间线、属性面板、导出、AI 工具全在里面
@@ -330,13 +286,13 @@ QuiddreVideo.exe --selftest
 ### Linux 用法
 
 ```bash
-tar -xzf QuiddreVideo-1.7.0-linux-x64-green.tar.gz
-cd QuiddreVideo-1.7.0-linux-x64
-./quiddre-video       # 拉起内核，界面用浏览器打开
+tar -xzf QuiddreVideo-1.5.1-linux-x64.tar.gz
+cd QuiddreVideo-1.5.1-linux-x64
+./install.sh          # 装进应用菜单（可选）
+./quiddre-video       # 启动：拉起内核 + 打开界面
 ```
 
-装成系统应用直接装 deb：`sudo apt install ./QuiddreVideo-1.7.0-linux-x64.deb`，之后从应用菜单打开。
-完整版自带 ffmpeg；轻量版用系统的 ffmpeg（`sudo apt install ffmpeg`）。
+依赖 `ffmpeg`（`sudo apt install ffmpeg`），浏览器用系统里已有的 chromium / chrome / edge / firefox。
 
 ## 许可
 

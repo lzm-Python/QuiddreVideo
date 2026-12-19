@@ -261,8 +261,6 @@ namespace Quiddre
 
             body.Children.Add(Ui.Text($"语音模型目录：{AiTools.ModelDir}", 11, Ui.Muted));
             body.Children.Add(Ui.Text($"配置文件：%APPDATA%\\Quiddre Video\\settings.json", 11, Ui.Muted));
-            body.Children.Add(Ui.Text("© 2026 Quiddre (LZM). All Rights Reserved.", 10, Ui.Muted));
-            body.Children.Add(Ui.Text("本软件为 Quiddre 生态系统的一部分，遵循开源协议，30年不闭源。", 10, Ui.Muted));
 
             var ok = Ui.Btn("保存", true); ok.Click += (s, e) => { Apply(); DialogResult = true; };
             var cancel = Ui.Btn("取消"); cancel.Click += (s, e) => DialogResult = false;

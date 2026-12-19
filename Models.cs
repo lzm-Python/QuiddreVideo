@@ -37,6 +37,14 @@ namespace Quiddre
         public bool HasAudio { get; set; }
         public string Thumb { get; set; }
 
+        /// <summary>代理文件路径。素材原片太大、解码跟不上时，预览走这份低码率副本，导出仍然用原片。</summary>
+        public string ProxyPath { get; set; }
+        /// <summary>代理的高度（360 / 480 / 720），界面上标出来，免得用户以为画质掉了。</summary>
+        public int ProxyHeight { get; set; }
+
+        [JsonIgnore]
+        public bool HasProxy => !string.IsNullOrWhiteSpace(ProxyPath) && System.IO.File.Exists(ProxyPath);
+
         /// <summary>素材原始文件还在不在。不在的时候界面上要标出来，否则导出黑屏找不到原因。</summary>
         [JsonIgnore]
         public bool Missing => !string.IsNullOrWhiteSpace(Path) && !System.IO.File.Exists(Path);
@@ -110,6 +118,14 @@ namespace Quiddre
         public double H { get; set; }
     }
 
+    /// <summary>叠加在片段上的效果，可以叠很多层，按列表顺序串进滤镜链。
+    /// 跟剪映的"特效"不同，这里的效果是参数，不改源文件，随时能删。</summary>
+    public class EffectSpec
+    {
+        public string Type { get; set; } = "blur";   // blur / sharpen / glow / noise / chroma / oldfilm / vignette / grain
+        public double Amount { get; set; } = 0.35;   // 0 ~ 1
+    }
+
     public class Clip
     {
         public string Id { get; set; } = Guid.NewGuid().ToString("N");
@@ -145,6 +161,15 @@ namespace Quiddre
         public ColorSpec Color { get; set; } = new ColorSpec();
         public TextSpec Text { get; set; }
 
+        /// <summary>效果栈：按顺序叠加，可为空。</summary>
+        public List<EffectSpec> Effects { get; set; } = new List<EffectSpec>();
+
+        /// <summary>挂在哪个片段下面。父片段移动时子片段跟着走，删父片段时子片段一起删。
+        /// 字幕、配乐、贴图最需要这个，不然每挪一下主片就要重排一遍。</summary>
+        public string ParentId { get; set; }
+        /// <summary>相对父片段起点的偏移，ParentId 有值时才生效。</summary>
+        public double Offset { get; set; }
+
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public DelogoSpec Delogo { get; set; }
 
@@ -177,7 +202,10 @@ namespace Quiddre
                 Shadow = Text.Shadow, Border = Text.Border, BorderColor = Text.BorderColor,
                 BgColor = Text.BgColor, BgPad = Text.BgPad, Bold = Text.Bold
             },
-            Delogo = Delogo == null ? null : new DelogoSpec { Enabled = Delogo.Enabled, X = Delogo.X, Y = Delogo.Y, W = Delogo.W, H = Delogo.H }
+            Delogo = Delogo == null ? null : new DelogoSpec { Enabled = Delogo.Enabled, X = Delogo.X, Y = Delogo.Y, W = Delogo.W, H = Delogo.H },
+            Effects = (Effects ?? new List<EffectSpec>())
+                .Select(e => new EffectSpec { Type = e.Type, Amount = e.Amount }).ToList(),
+            ParentId = ParentId, Offset = Offset
         };
     }
 
@@ -251,5 +279,11 @@ namespace Quiddre
         public string LastProject { get; set; }
         public double PreviewVolume { get; set; } = 0.8;
         public int CacheDays { get; set; } = 7;
+        /// <summary>导入时自动生成 480p 代理。默认关，老机器上开一次导入大文件会有几秒等待。</summary>
+        public bool ProxyOnImport { get; set; }
+        /// <summary>编辑停下几秒后自动重建预览缓存。默认开，这是治播放卡顿的关键。</summary>
+        public bool AutoCache { get; set; } = true;
+        /// <summary>预览缓存的高度，宽度按工程比例算。</summary>
+        public int CacheHeight { get; set; } = 480;
     }
 }

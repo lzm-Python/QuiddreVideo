@@ -1,0 +1,127 @@
+/* Quiddre Video 1.9.0 增量样式：四页面分工、效果栈、命令面板、连接角标
+   © 2026 Quiddre (LZM). All Rights Reserved. */
+
+/* 顶栏容纳更多按钮 */
+#top { gap: 3px; overflow: visible; }
+#projName { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.pages {
+  display: flex; gap: 2px; padding: 3px; margin-right: 8px;
+  background: var(--chip); border-radius: 10px;
+}
+.pages button {
+  padding: 5px 12px; border: 0; border-radius: 7px; cursor: pointer;
+  background: transparent; color: var(--dim); font-size: 12.5px; white-space: nowrap;
+  transition: background .14s, color .14s;
+}
+.pages button:hover { background: var(--chip-hover); color: var(--text); }
+.pages button.on {
+  background: var(--gold-soft); color: var(--gold); font-weight: 650;
+}
+
+.tbtn.cache { border-color: var(--line); }
+.tbtn.cache.ok { color: var(--gold); border-color: var(--gold); }
+.tbtn.cache.warn { color: var(--gold); border-color: var(--gold-soft); }
+
+/* 页面式分工：调色/特效/交付 收起素材库，属性栏加宽 */
+body[data-page="color"] #left,
+body[data-page="fx"] #left,
+body[data-page="deliver"] #left { display: none; }
+body[data-page="color"] #right,
+body[data-page="fx"] #right { flex: 0 0 340px; width: 340px; }
+body[data-page="deliver"] #right { flex: 0 0 386px; width: 386px; }
+body[data-page="deliver"] .tabs { display: none; }
+body[data-page="deliver"] .pane { display: none; }
+body[data-page="deliver"] #pane-deliver { display: block; }
+body[data-page="color"] #pane-color,
+body[data-page="fx"] #pane-fx { display: block; }
+
+/* 交付页统计 */
+.qstat { font-size: 12px; color: var(--dim); line-height: 1.7; word-break: break-all; }
+
+/* 效果栈 */
+#fxWrap .sect .hint {
+  font-weight: 400; color: var(--dim2); font-size: 10.5px; margin-left: 6px;
+}
+.fxrow {
+  display: flex; align-items: center; gap: 7px;
+  padding: 5px 7px; margin-bottom: 5px;
+  background: var(--chip); border-radius: 8px;
+}
+.fxrow .fxname {
+  display: flex; align-items: center; justify-content: space-between;
+  width: 76px; flex: 0 0 76px; font-size: 12px; color: var(--text);
+}
+.fxctl { display: flex; gap: 3px; opacity: .55; }
+.fxctl b {
+  font-weight: 400; font-size: 11px; cursor: pointer; padding: 0 2px;
+  color: var(--dim); line-height: 1;
+}
+.fxctl b:hover { color: var(--gold); }
+.fxrow input[type=range] { flex: 1; min-width: 0; }
+.fxrow .val {
+  width: 32px; flex: 0 0 32px; text-align: right;
+  font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums;
+}
+.chip.fx-add { font-size: 11.5px; padding: 4px 8px; }
+
+/* 时间线上「挂在别人下面」的片段，左边加一条竖线 */
+.clip.linked::before {
+  content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+  background: var(--blue); border-radius: 3px 0 0 3px; opacity: .9;
+}
+
+/* 命令面板 */
+#cmdMask {
+  position: fixed; inset: 0; z-index: 900;
+  display: flex; justify-content: center; align-items: flex-start;
+  padding-top: 12vh; background: rgba(6, 7, 9, .46);
+  backdrop-filter: blur(3px);
+}
+html[data-theme="light"] #cmdMask { background: rgba(58, 48, 30, .22); }
+#cmdBox {
+  width: min(640px, 92vw); overflow: hidden;
+  background: var(--glass2); border: 1px solid var(--line2);
+  border-radius: 14px; box-shadow: 0 26px 64px rgba(0, 0, 0, .48);
+}
+#cmdInput {
+  width: 100%; box-sizing: border-box; border: 0; outline: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent; color: var(--text);
+  padding: 16px 18px; font-size: 15px;
+}
+#cmdInput::placeholder { color: var(--dim2); }
+#cmdList { max-height: 46vh; overflow: auto; padding: 6px; }
+.cmdrow {
+  display: flex; align-items: center; gap: 10px;
+  padding: 9px 12px; border-radius: 8px; font-size: 13px;
+  color: var(--text); cursor: pointer;
+}
+.cmdrow .g {
+  flex: 0 0 44px; width: 44px; font-size: 10.5px; color: var(--dim2);
+}
+.cmdrow.on { background: var(--gold-soft); color: var(--gold); }
+.cmdrow.on .g { color: var(--gold); opacity: .8; }
+.cmdempty { padding: 18px; text-align: center; color: var(--dim2); font-size: 12px; }
+#cmdFoot {
+  display: flex; gap: 16px; padding: 9px 16px;
+  border-top: 1px solid var(--line); color: var(--dim2); font-size: 10.5px;
+}
+
+/* 素材右键小菜单 */
+#miniMenu {
+  position: fixed; z-index: 950; min-width: 180px; padding: 5px;
+  background: var(--glass2); border: 1px solid var(--line2);
+  border-radius: 9px; box-shadow: 0 16px 36px rgba(0, 0, 0, .42);
+}
+#miniMenu .mi {
+  padding: 8px 11px; border-radius: 6px; font-size: 12.5px;
+  color: var(--text); cursor: pointer; white-space: nowrap;
+}
+#miniMenu .mi:hover { background: var(--gold-soft); color: var(--gold); }
+
+/* 顶栏按钮在窄窗口先收名字 */
+@media (max-width: 1180px) {
+  #projName { display: none; }
+  .pages button { padding: 5px 8px; }
+}
