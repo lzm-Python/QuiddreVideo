@@ -310,7 +310,7 @@ function snap(t) {
 /* 素材拖到时间线 */
 function startDragMat(e, mid) {
   const ghost = document.createElement('div');
-  ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:999;padding:4px 9px;border-radius:5px;background:#f5c343;color:#1a1206;font-size:12px;font-weight:600;';
+  ghost.style.cssText = 'position:fixed;pointer-events:none;z-index:999;padding:4px 9px;border-radius:5px;background:var(--gold);color:var(--onGold);font-size:12px;font-weight:600;';
   ghost.textContent = '拖到轨道';
   document.body.appendChild(ghost);
   const mv = ev => { ghost.style.left = (ev.clientX + 10) + 'px'; ghost.style.top = (ev.clientY - 10) + 'px'; };
@@ -422,6 +422,8 @@ function renderProps() {
 }
 function bindRange(el, get, set, label, min, max, step) {
   el.value = get();
+  const v0 = el.parentElement.querySelector('.val');
+  if (v0) v0.textContent = (+el.value).toFixed(step < 1 ? 2 : 0);
   el.oninput = () => { set(parseFloat(el.value)); const v = el.parentElement.querySelector('.val'); if (v) v.textContent = (+el.value).toFixed(step < 1 ? 2 : 0); };
   el.onchange = () => commit();
 }
@@ -443,8 +445,8 @@ function renderBase(c) {
   const mat = S.mats.find(m => m.id === c.materialId);
   const dur = mat ? mat.duration : c.duration;
   box.innerHTML = `
-    <div style="font-size:12px;color:#cdd2dc;margin-bottom:2px">${esc(c.kind===3 ? (c.text?.content||'文字') : (c.name||'片段'))}</div>
-    <div style="font-size:11px;color:#6d7382;margin-bottom:12px">${CLIP_KIND[c.kind] || ''} · 素材 ${dur.toFixed(2)}s</div>
+    <div style="font-size:12px;color:var(--text);margin-bottom:2px">${esc(c.kind===3 ? (c.text?.content||'文字') : (c.name||'片段'))}</div>
+    <div style="font-size:11px;color:var(--dim2);margin-bottom:12px">${CLIP_KIND[c.kind] || ''} · 素材 ${dur.toFixed(2)}s</div>
 
     <div class="row"><label>开始</label><input type="range" id="pStart" min="0" max="${Math.max(1, tlLen())}" step="0.05"><span class="val"></span></div>
     <div class="row"><label>时长</label><input type="range" id="pDur" min="0.1" max="${Math.max(1, dur)}" step="0.05"><span class="val"></span></div>
@@ -784,7 +786,7 @@ $('#btnCanvas').onclick = () => {
     </div>
     <div class="row"><label>宽</label><input type="number" id="cW" value="${S.tl.width}"></div>
     <div class="row"><label>高</label><input type="number" id="cH" value="${S.tl.height}"></div>
-    <div style="color:#8b90a0;font-size:12px">改画布不会重新裁切素材，只是换输出尺寸。</div>`, [
+    <div style="color:var(--dim);font-size:12px">改画布不会重新裁切素材，只是换输出尺寸。</div>`, [
     { t: '取消', cls: 'btn ghost' },
     { t: '应用', cls: 'btn gold', fn: async () => {
         const w = +$('#cW').value, h = +$('#cH').value;
@@ -805,7 +807,7 @@ $('#btnExport').onclick = () => {
     <div class="sect">输出路径（留空则存到工程 export 目录）</div>
     <div class="row"><input type="text" id="eOut" placeholder="/home/user/视频/成片.mp4"></div>
     <div class="bar" id="eBar" style="display:none"><i></i></div>
-    <div id="eMsg" style="color:#8b90a0;font-size:12px;min-height:18px"></div>
+    <div id="eMsg" style="color:var(--dim);font-size:12px;min-height:18px"></div>
   `, [
     { t: '关闭', cls: 'btn ghost' },
     { t: '开始导出', cls: 'btn gold', id: 'eGo' }
@@ -817,7 +819,7 @@ $('#btnExport').onclick = () => {
       const r = await api('/api/render', { out: $('#eOut').value.trim() || undefined });
       const job = await pollJob(r.jobId, p => { $('#eBar > i').style.width = p + '%'; $('#eMsg').textContent = '导出中 ' + Math.round(p) + '%'; });
       if (job.state === 'done') {
-        $('#eMsg').innerHTML = `完成：<a href="/api/file?path=${encodeURIComponent(job.file)}" download style="color:#f5c343">下载 ${escapeHtml(job.file.split('/').pop())}</a>（${(job.elapsed||0).toFixed(1)}s）`;
+        $('#eMsg').innerHTML = `完成：<a href="/api/file?path=${encodeURIComponent(job.file)}" download style="color:var(--gold)">下载 ${escapeHtml(job.file.split('/').pop())}</a>（${(job.elapsed||0).toFixed(1)}s）`;
       } else {
         $('#eMsg').textContent = '失败：' + (job.error || '未知错误');
       }
@@ -835,7 +837,7 @@ async function browseFiles(startDir) {
   let dir = startDir || '';
   openModal('添加素材', `<div class="crumb"><button class="btn ghost" id="bUp" style="flex:0 0 auto;padding:4px 10px">↑ 上级</button><div class="path" id="bPath">…</div></div>
     <div class="flist" id="bList"></div>
-    <div style="color:#8b90a0;font-size:12px;margin-top:8px">点文件名选中，可多选；目录点一下进入。</div>`, [
+    <div style="color:var(--dim);font-size:12px;margin-top:8px">点文件名选中，可多选；目录点一下进入。</div>`, [
     { t: '取消', cls: 'btn ghost' },
     { t: '导入选中', cls: 'btn gold', id: 'bGo' }
   ]);
