@@ -132,6 +132,7 @@ namespace Quiddre
                     case "POST /open": OpenProject(client, body); return true;
                     case "POST /save": SaveProject(client); return true;
                     case "POST /canvas": Canvas(client, body); return true;
+                    case "POST /ui/theme": UiTheme(client, body); return true;
 
                     case "POST /import": Import(client, body); return true;
                     case "POST /upload": Upload(client, body); return true;
@@ -254,6 +255,25 @@ namespace Quiddre
                     Save();
                 }
                 ApiServer.Write(client, 200, Snapshot(ctx));
+            }
+        }
+
+        /// <summary>界面主题（dark / light）随工程保存，网页端与桌面端共用同一个偏好。</summary>
+        static void UiTheme(TcpClient client, string body)
+        {
+            var req = Parse<ThemeReq>(body);
+            var t = (req?.Theme ?? "").Trim().ToLowerInvariant();
+            if (t != "light" && t != "dark")
+            {
+                ApiServer.Write(client, 400, new { ok = false, error = "theme 只能是 light 或 dark" });
+                return;
+            }
+            var ctx = Ctx();
+            lock (Gate)
+            {
+                ctx.Project.UiTheme = t;
+                Save();
+                ApiServer.Write(client, 200, new { ok = true, theme = t });
             }
         }
 
@@ -876,6 +896,7 @@ namespace Quiddre
         public class NewReq { public string Name { get; set; } public string Dir { get; set; } public int Width { get; set; } public int Height { get; set; } public double Fps { get; set; } }
         public class OpenReq { public string Dir { get; set; } }
         public class CanvasReq { public int Width { get; set; } public int Height { get; set; } public double Fps { get; set; } }
+        public class ThemeReq { public string Theme { get; set; } }
         public class ImportReq { public string Path { get; set; } public List<string> Paths { get; set; } }
         public class UploadReq { public string Name { get; set; } public string Data { get; set; } }
         public class ClipSetReq { public string TrackId { get; set; } public Clip Clip { get; set; } }
