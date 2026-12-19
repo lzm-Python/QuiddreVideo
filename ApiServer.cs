@@ -19,7 +19,7 @@ namespace Quiddre
     /// </summary>
     public static class ApiServer
     {
-        public const string Version = "1.6.0";
+        public const string Version = "1.7.0";
 
         static int _port = 18923;
         static string _token = "";
