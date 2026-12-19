@@ -19,27 +19,25 @@
 全部发行包在 [Releases](https://github.com/lzm-Python/QuiddreVideo/releases/latest) 里，一个版本八个文件。
 
 **Windows 64 位**（绝大多数电脑）
-- `QuiddreVideo-1.7.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
-- `QuiddreVideo-1.7.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
+- `QuiddreVideo-1.8.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
+- `QuiddreVideo-1.8.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
 
 **Windows 32 位**（老机器 / 32 位系统）
-- `QuiddreVideo-1.7.0-win-x86-setup.exe` 安装版 34.8 MB
-- `QuiddreVideo-1.7.0-win-x86-green.zip` 绿色版 34.8 MB
+- `QuiddreVideo-1.8.0-win-x86-setup.exe` 安装版 23.1 MB
+- `QuiddreVideo-1.8.0-win-x86-green.zip` 绿色版 23.1 MB
 
-32 位包里的 ffmpeg 是 GPL 构建，带 libx264，导出 H.264 正常。体积比 64 位大是因为 32 位 ffmpeg 压不动。
+32 位包内置的 ffmpeg 是 64 位版本，在 64 位 Windows 上跑 32 位程序时可以正常调用；如果系统本身是纯 32 位，请自备 32 位 `ffmpeg.exe` 放进 `tools` 覆盖。
 
 **Linux**
-- `QuiddreVideo-1.7.0-linux-x64.deb` 完整安装包 26.8 MB，自带 ffmpeg
-- `QuiddreVideo-1.7.0-linux-x64-lite.deb` 轻量安装包 0.6 MB，用系统 ffmpeg
-- `QuiddreVideo-1.7.0-linux-x64-green.tar.gz` 绿色版 31.3 MB
-- `QuiddreVideo-1.7.0-linux-x64-lite-green.tar.gz` 轻量绿色版 0.7 MB
+- `QuiddreVideo-1.8.0-linux-x64.deb` 完整安装包 25.8 MB，自带 ffmpeg
+- `QuiddreVideo-1.8.0-linux-x64-lite.deb` 轻量安装包 0.15 MB，用系统 ffmpeg
+- `QuiddreVideo-1.8.0-linux-x64.tar.gz` 绿色版 30.3 MB
+- `QuiddreVideo-1.8.0-linux-x64-lite.tar.gz` 轻量绿色版 0.16 MB
 
 **运行时**
 Windows 版依赖 .NET 8 桌面运行时，32 位和 64 位是两套独立的包，装错版本会起不来：
 64 位包配 `Windows x64`，32 位包配 `Windows x86`。下载地址 <https://dotnet.microsoft.com/download/dotnet/8.0>。
 安装程序启动时会先检测，缺了会提示并给出下载页。
-
-Linux 的 deb 会自动拉 `dotnet-runtime-8.0` 依赖；绿色版要自己先装好运行时。
 
 ## 它和剪映的关系
 
@@ -241,6 +239,33 @@ QuiddreVideo.exe --selftest
 - 只做了中文界面、中文默认字体（黑体）
 
 ## 更新记录
+
+### 1.8.0 — 补功能：12 种转场、混合模式、定格、多画幅、批量出片
+
+这一版是把「剪映有、我们没有」的部分补上，另外加了四个剪映本身没有的。
+
+**转场 6 → 12**：右滑、急速甩、弹入、斜切、黑场、闪白。放大重做成推近登场，
+黑场改成先压黑再淡入，原来转场逻辑里靠 alpha 淡入一把梭的问题解决了。
+12 种都在三秒素材上单独渲染验证过。
+
+**混合模式**：滤色、正片叠底、叠加、柔光、差值、去色。片段铺满渲染区间时走真 blend，
+其余情况退化成普通叠加。
+
+**画面与声音**：倒放、水平/上下翻转；倍速从 0.25–4 放宽到 0.1–8 并加快捷档；
+声音淡入淡出与画面淡入淡出拆成两组参数。
+
+**定格**：工具条一键把当前画面做成 3 秒图片片段，不用先导出图片再导入。
+
+**导出**：帧率、码率、编码速度可调，支持 GIF。
+
+**四个剪映没有的**
+- 一次出多画幅：勾 9:16 / 16:9 / 1:1 / 4:5，一次跑完各出一条
+- 批量出片：工程当模板，粘表格，`{{标题}}` 逐行替换，一行一条，跑完还原模板
+- 清理口播：按停顿切开、删静音段、后面片段自动左移
+- 工程文本：project.json / timeline.json 直接改，写错会被拒
+
+**其他**：预览画面可直接拖动定位；页面支持 `?sel=片段id&pane=fx` 定位。
+
 
 **1.7.0**
 - 换：界面整体重做，不再照着剪映的骨架抄。顶栏、素材库、画布、属性、播放条、时间线各自成块，靠圆角、边框和阴影浮起来，不再拿一条分割线硬切
