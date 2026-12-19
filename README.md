@@ -19,20 +19,20 @@
 全部发行包在 [Releases](https://github.com/lzm-Python/QuiddreVideo/releases/latest) 里，一个版本八个文件。
 
 **Windows 64 位**（绝大多数电脑）
-- `QuiddreVideo-1.6.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
-- `QuiddreVideo-1.6.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
+- `QuiddreVideo-1.7.0-win-x64-setup.exe` 安装版 19.2 MB，双击装，可自选目录、建快捷方式、写卸载项
+- `QuiddreVideo-1.7.0-win-x64-green.zip` 绿色版 19.2 MB，解压即用，不碰注册表，删文件夹就干净了
 
 **Windows 32 位**（老机器 / 32 位系统）
-- `QuiddreVideo-1.6.0-win-x86-setup.exe` 安装版 34.8 MB
-- `QuiddreVideo-1.6.0-win-x86-green.zip` 绿色版 34.8 MB
+- `QuiddreVideo-1.7.0-win-x86-setup.exe` 安装版 34.8 MB
+- `QuiddreVideo-1.7.0-win-x86-green.zip` 绿色版 34.8 MB
 
 32 位包里的 ffmpeg 是 GPL 构建，带 libx264，导出 H.264 正常。体积比 64 位大是因为 32 位 ffmpeg 压不动。
 
 **Linux**
-- `QuiddreVideo-1.6.0-linux-x64.deb` 完整安装包 28.9 MB，自带 ffmpeg
-- `QuiddreVideo-1.6.0-linux-x64-lite.deb` 轻量安装包 0.6 MB，用系统 ffmpeg
-- `QuiddreVideo-1.6.0-linux-x64-green.tar.gz` 绿色版 29.7 MB
-- `QuiddreVideo-1.6.0-linux-x64-lite-green.tar.gz` 轻量绿色版 0.7 MB
+- `QuiddreVideo-1.7.0-linux-x64.deb` 完整安装包 26.8 MB，自带 ffmpeg
+- `QuiddreVideo-1.7.0-linux-x64-lite.deb` 轻量安装包 0.6 MB，用系统 ffmpeg
+- `QuiddreVideo-1.7.0-linux-x64-green.tar.gz` 绿色版 31.3 MB
+- `QuiddreVideo-1.7.0-linux-x64-lite-green.tar.gz` 轻量绿色版 0.7 MB
 
 **运行时**
 Windows 版依赖 .NET 8 桌面运行时，32 位和 64 位是两套独立的包，装错版本会起不来：
@@ -190,7 +190,7 @@ Setup.exe /uninstall      卸载
 csc /target:winexe /win32icon:setup\quiddre.ico `
     /resource:payload-x64.zip,payload `
     /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll `
-    /out:QuiddreVideo-1.6.0-win-x64-setup.exe setup\Installer.cs
+    /out:QuiddreVideo-1.7.0-win-x64-setup.exe setup\Installer.cs
 ```
 
 32 位再加 `/define:X86BUILD`，它决定运行时检测查的是 x64 还是 x86 的 .NET，以及 payload 对应的架构。
@@ -241,6 +241,16 @@ QuiddreVideo.exe --selftest
 - 只做了中文界面、中文默认字体（黑体）
 
 ## 更新记录
+
+**1.7.0**
+- 换：界面整体重做，不再照着剪映的骨架抄。顶栏、素材库、画布、属性、播放条、时间线各自成块，靠圆角、边框和阴影浮起来，不再拿一条分割线硬切
+- 加：深色 / 浅色两套主题，右上角一键切。主题写进工程的 project.json（uiTheme），换台电脑打开同一个工程还是同一个主题；地址后带 `?theme=light` 也能指定
+- 加：`POST /api/ui/theme` 接口，桌面壳和网页都能改主题
+- 修：属性滑杆初始化时右侧空着不显示数值，拖动时看不见具体数
+- 修：超长的素材名（AI 生成的文件名一长串）把右侧面板撑爆，现在最多占 4 行
+- 修：窗口窄到 1280 时顶栏挤成一团，项目名自动收起，导出和主题按钮不被压扁
+- 修：浅色主题下片段文字压在缩略图上读不清，加了遮罩渐变
+- Linux 版这版追平 Windows：内核挂同一套 `/api` 与同一个 studio 页面，不再是旧的那张 agnes 页
 
 **1.5.1**
 - 修：预览画面被挤在左边一小条、右边空一大块。承载画面的控件用错了拉伸方式，等比缩放被套了两层，第二次把画面又缩窄了一半。改成由画刷统一控制等比，画面现在居中且铺满可用高度
@@ -295,13 +305,13 @@ QuiddreVideo.exe --selftest
 ### Linux 用法
 
 ```bash
-tar -xzf QuiddreVideo-1.6.0-linux-x64.tar.gz
-cd QuiddreVideo-1.6.0-linux-x64
-./install.sh          # 装进应用菜单（可选）
-./quiddre-video       # 启动：拉起内核 + 打开界面
+tar -xzf QuiddreVideo-1.7.0-linux-x64-green.tar.gz
+cd QuiddreVideo-1.7.0-linux-x64
+./quiddre-video       # 拉起内核，界面用浏览器打开
 ```
 
-依赖 `ffmpeg`（`sudo apt install ffmpeg`），浏览器用系统里已有的 chromium / chrome / edge / firefox。
+装成系统应用直接装 deb：`sudo apt install ./QuiddreVideo-1.7.0-linux-x64.deb`，之后从应用菜单打开。
+完整版自带 ffmpeg；轻量版用系统的 ffmpeg（`sudo apt install ffmpeg`）。
 
 ## 许可
 
