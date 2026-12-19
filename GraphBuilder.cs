@@ -14,6 +14,16 @@ namespace Quiddre
         public double Duration;
     }
 
+    /// <summary>导出参数。为空时按老规矩：预览 ultrafast/crf30，成片 medium/crf18。</summary>
+    public class ExportOptions
+    {
+        public int BitrateKbps { get; set; }        // > 0 时用固定码率，压过 crf
+        public string Preset { get; set; }          // ultrafast / veryfast / medium / slow
+        public bool Gif { get; set; }
+        public double Fps { get; set; }             // > 0 时改输出帧率
+        public int GifColors { get; set; } = 128;
+    }
+
     public static class GraphBuilder
     {
         static string N(double v) => v.ToString("0.###", CultureInfo.InvariantCulture);
@@ -35,6 +45,21 @@ namespace Quiddre
             }
         }
 
+        /// <summary>叠加方式映射到 ffmpeg 的 blend 模式。返回 null 表示普通叠加。</summary>
+        static string BlendMode(string blend)
+        {
+            switch ((blend ?? "").Trim().ToLowerInvariant())
+            {
+                case "screen": return "screen";
+                case "multiply": return "multiply";
+                case "overlay": return "overlay";
+                case "softlight": return "softlight";
+                case "difference": return "difference";
+                case "gray": return "normal";
+                default: return null;
+            }
+        }
+
         /// <summary>高光/阴影用一条 master 曲线做，两端各拉一点，比 eq 单点调亮自然。</summary>
         static string ToneCurve(double hi, double sh)
         {
@@ -48,7 +73,7 @@ namespace Quiddre
         }
 
         public static RenderPlan Build(ProjectContext ctx, double t0, double t1, int outW, int outH,
-            bool preview, string outputPath, string workDir, bool still = false)
+            bool preview, string outputPath, string workDir, bool still = false, ExportOptions opt = null)
         {
             var doc = ctx.Timeline;
             var plan = new RenderPlan { Duration = Math.Max(0.05, t1 - t0) };
@@ -121,8 +146,26 @@ namespace Quiddre
                 if (tw % 2 == 1) tw++;
                 if (th % 2 == 1) th++;
 
+                // 混合模式要两路同尺寸铺满，所以只在片段盖住整段渲染区间时启用，其余按普通叠加
+                var blendMode = BlendMode(clip.Blend);
+                bool grayBlend = string.Equals((clip.Blend ?? "").Trim(), "gray", StringComparison.OrdinalIgnoreCase);
+                if (grayBlend) blendMode = "normal";
+                bool useBlend = blendMode != null && vc.vs <= t0 + 0.001 && vc.ve >= t1 - 0.001;
+                if (useBlend) { tw = outW; th = outH; }
+
                 var sb = new StringBuilder();
-                sb.Append($"[{vc.input}:v]fps={N(doc.Fps)},scale={tw}:{th}:flags=bicubic");
+                sb.Append($"[{vc.input}:v]");
+                if (clip.Reverse) sb.Append("reverse,");
+                if (useBlend)
+                    sb.Append($"fps={N(doc.Fps)},scale={outW}:{outH}:force_original_aspect_ratio=increase,crop={outW}:{outH}");
+                else
+                    sb.Append($"fps={N(doc.Fps)},scale={tw}:{th}:flags=bicubic");
+                if (clip.FlipH) sb.Append(",hflip");
+                if (clip.FlipV) sb.Append(",vflip");
+                // 放大转场：把画面先推近一点，靠 overlay 居中裁掉外圈
+                if (clip.TransitionOr().Type == TransitionType.ZoomIn && !useBlend)
+                    sb.Append(",scale=trunc(iw*1.14/2)*2:trunc(ih*1.14/2)*2");
+                if (grayBlend) sb.Append(",hue=s=0");
 
                 var dl = clip.Delogo;
                 if (dl != null && dl.Enabled && dl.W > 0.001 && dl.H > 0.001)
@@ -167,18 +210,43 @@ namespace Quiddre
                 var transDur = 0.0;
                 if (tr.Type != TransitionType.None) transDur = Math.Max(0, Math.Min(tr.Duration, (vc.ve - vc.vs) * 0.9));
 
-                var fadeIn = Math.Max(clip.FadeIn, tr.Type == TransitionType.Dissolve ? transDur : 0);
-                // 滑动类转场也带一个短淡入，避免边缘硬切时露出黑底
-                if (tr.Type == TransitionType.SlideLeft || tr.Type == TransitionType.SlideUp || tr.Type == TransitionType.SlideDown)
-                    fadeIn = Math.Max(fadeIn, transDur * 0.45);
-                if (tr.Type == TransitionType.ZoomIn)
-                    fadeIn = Math.Max(fadeIn, transDur);
+                var fadeIn = Math.Max(0, clip.FadeIn);
+                var fadeDelay = 0.0;
+                switch (tr.Type)
+                {
+                    case TransitionType.Dissolve:
+                        fadeIn = Math.Max(fadeIn, transDur);
+                        break;
+                    // 放大登场：底子先放大 1.14 倍推近，再淡上来
+                    case TransitionType.ZoomIn:
+                        fadeIn = Math.Max(fadeIn, transDur * 0.7);
+                        break;
+                    // 黑场：先让画面晚一点出现，留一小段纯黑，再淡入
+                    case TransitionType.FadeBlack:
+                        fadeIn = Math.Max(fadeIn, transDur * 0.65);
+                        fadeDelay = transDur * 0.35;
+                        break;
+                    // 滑动类只配一点淡入，纯淡入会盖掉位移的方向感
+                    case TransitionType.SlideLeft:
+                    case TransitionType.SlideRight:
+                    case TransitionType.SlideUp:
+                    case TransitionType.SlideDown:
+                    case TransitionType.Diagonal:
+                        fadeIn = Math.Max(fadeIn, transDur * 0.45);
+                        break;
+                    case TransitionType.Whip:
+                        fadeIn = Math.Max(fadeIn, transDur * 0.28);
+                        break;
+                    case TransitionType.Bounce:
+                        fadeIn = Math.Max(fadeIn, transDur * 0.40);
+                        break;
+                }
                 // 抽帧/局部渲染时 t0 > 0，淡入淡出要按"还剩多少"重算，st 不能给负数
                 // 单帧图不套淡入淡出：静帧是用来定位画面的，全黑没法看
                 if (still) fadeIn = 0;
                 if (fadeIn > 0.01)
                 {
-                    var st = clip.Start - t0;
+                    var st = clip.Start - t0 + fadeDelay;
                     var d = fadeIn;
                     if (st < 0) { d += st; st = 0; }
                     if (d > 0.01) sb.Append($",fade=t=in:st={N(st)}:d={N(d)}:alpha=1");
@@ -205,23 +273,61 @@ namespace Quiddre
                 if (transDur > 0.02)
                 {
                     var ts = clip.Start - t0;
+                    var tsS = N(ts);
+                    var dS = N(transDur);
+                    // p 是这一段转场的归一化进度，0 刚到、1 结束
+                    var p = $"min(1,max(0,(t-{tsS})/{dS}))";
                     switch (tr.Type)
                     {
                         case TransitionType.SlideLeft:
-                            xExpr += $"+if(lt(t,{N(ts + transDur)}),{outW}*(1-(t-{N(ts)})/{N(transDur)}),0)";
+                            xExpr += $"+{outW}*(1-{p})";
+                            break;
+                        case TransitionType.SlideRight:
+                            xExpr += $"-{outW}*(1-{p})";
                             break;
                         case TransitionType.SlideUp:
-                            yExpr += $"+if(lt(t,{N(ts + transDur)}),{outH}*(1-(t-{N(ts)})/{N(transDur)}),0)";
+                            yExpr += $"+{outH}*(1-{p})";
                             break;
                         case TransitionType.SlideDown:
-                            yExpr += $"-if(lt(t,{N(ts + transDur)}),{outH}*(1-(t-{N(ts)})/{N(transDur)}),0)";
+                            yExpr += $"-{outH}*(1-{p})";
+                            break;
+                        case TransitionType.Diagonal:
+                            xExpr += $"+{outW}*(1-{p})";
+                            yExpr += $"+{outH}*(1-{p})";
+                            break;
+                        // 甩镜：位移按平方衰减，起步猛、收得干脆
+                        case TransitionType.Whip:
+                            xExpr += $"+{outW}*pow(1-{p},2)";
+                            break;
+                        // 弹入：落到位置后带一下回弹
+                        case TransitionType.Bounce:
+                            yExpr += $"-{outH}*(1-{p})+{outH}*0.16*sin(PI*min(1,(1-{p})*1.7))";
                             break;
                     }
                 }
 
-                var outLabel = $"base{++overlayIndex}";
-                filters.Add($"[{cur}][{label}]overlay=x='{xExpr}':y='{yExpr}':enable='between(t,{N(vc.vs - t0)},{N(vc.ve - t0)})':eof_action=pass[{outLabel}]");
-                cur = outLabel;
+                var outLabel = useBlend ? $"mix{++overlayIndex}" : $"base{++overlayIndex}";
+                if (useBlend)
+                {
+                    filters.Add($"[{cur}][{label}]blend=all_mode={blendMode}:all_opacity=1[{outLabel}]");
+                    cur = outLabel;
+                }
+                else
+                {
+                    filters.Add($"[{cur}][{label}]overlay=x='{xExpr}':y='{yExpr}':enable='between(t,{N(vc.vs - t0 + fadeDelay)},{N(vc.ve - t0)})':eof_action=pass[{outLabel}]");
+                    cur = outLabel;
+                    // 闪白：在片段上方压一层白色短促淡出，这是唯一需要额外一路的转场
+                    if (tr.Type == TransitionType.FlashWhite && transDur > 0.02)
+                    {
+                        var ts = clip.Start - t0;
+                        var wf = $"wf{overlayIndex}";
+                        filters.Add($"color=c=white:s={outW}x{outH}:r={N(doc.Fps)}:d={N(transDur)},format=rgba," +
+                                    $"fade=t=out:st=0:d={N(transDur)}:alpha=1,setpts=PTS+{N(ts)}/TB[{wf}]");
+                        var wl = $"base{++overlayIndex}";
+                        filters.Add($"[{cur}][{wf}]overlay=x=0:y=0:enable='between(t,{N(ts)},{N(ts + transDur)})'[{wl}]");
+                        cur = wl;
+                    }
+                }
             }
 
             // ---- 文字：上层轨道的字压在下面轨道的字之上 ----
@@ -264,7 +370,9 @@ namespace Quiddre
             {
                 var clip = ac.clip;
                 var sb = new StringBuilder();
-                sb.Append($"[{ac.input}:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo");
+                sb.Append($"[{ac.input}:a]");
+                if (clip.Reverse) sb.Append("areverse,");
+                sb.Append("aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo");
 
                 if (clip.Denoise)
                     sb.Append(",afftdn=nf=-25");
@@ -285,8 +393,9 @@ namespace Quiddre
                 }
 
                 sb.Append($",volume={N(Math.Max(0, Math.Min(4, clip.Volume)))}");
-                if (clip.FadeIn > 0.01) sb.Append($",afade=t=in:st=0:d={N(clip.FadeIn)}");
-                if (clip.FadeOut > 0.01) sb.Append($",afade=t=out:st={N(Math.Max(0, ac.ve - ac.vs - clip.FadeOut))}:d={N(clip.FadeOut)}");
+                // 声音的淡入淡出跟画面分开，剪映也是两组
+                if (clip.AudioFadeIn > 0.01) sb.Append($",afade=t=in:st=0:d={N(clip.AudioFadeIn)}");
+                if (clip.AudioFadeOut > 0.01) sb.Append($",afade=t=out:st={N(Math.Max(0, ac.ve - ac.vs - clip.AudioFadeOut))}:d={N(clip.AudioFadeOut)}");
 
                 var delayMs = Math.Max(0, (int)Math.Round((ac.vs - t0) * 1000));
                 sb.Append($",adelay={delayMs}|{delayMs}");
@@ -313,10 +422,20 @@ namespace Quiddre
                 plan.HasAudio = true;
             }
 
+            // GIF 走一遍调色板，直接出不带音频
+            var gif = opt != null && opt.Gif && !still;
+            var mapLabel = cur;
+            if (gif)
+            {
+                var colors = Math.Max(8, Math.Min(256, opt.GifColors));
+                filters.Add($"[{cur}]split[gs0][gs1];[gs0]palettegen=max_colors={colors}[gp];[gs1][gp]paletteuse=dither=bayer[gout]");
+                mapLabel = "gout";
+            }
+
             args.Add("-filter_complex");
             args.Add(string.Join(";", filters));
-            args.Add("-map"); args.Add("[" + cur + "]");
-            if (plan.HasAudio && !still) { args.Add("-map"); args.Add("[aout]"); }
+            args.Add("-map"); args.Add("[" + mapLabel + "]");
+            if (plan.HasAudio && !still && !gif) { args.Add("-map"); args.Add("[aout]"); }
 
             if (still)
             {
@@ -325,10 +444,28 @@ namespace Quiddre
                 return plan;
             }
 
-            if (preview)
-                args.AddRange(new[] { "-c:v", "libx264", "-preset", "ultrafast", "-crf", "30", "-pix_fmt", "yuv420p", "-g", "60" });
+            if (gif)
+            {
+                args.AddRange(new[] { "-r", N(opt.Fps > 0.1 ? opt.Fps : 12), "-t", N(dur), "-loop", "0", "-y", outputPath });
+                return plan;
+            }
+
+            var preset = opt?.Preset;
+            if (string.IsNullOrWhiteSpace(preset)) preset = preview ? "ultrafast" : "medium";
+            if (preview) preset = "ultrafast";
+            args.AddRange(new[] { "-c:v", "libx264", "-preset", preset });
+            if (opt != null && opt.BitrateKbps > 0)
+            {
+                args.AddRange(new[] { "-b:v", opt.BitrateKbps + "k" });
+                args.AddRange(new[] { "-maxrate", (int)(opt.BitrateKbps * 1.5) + "k", "-bufsize", (int)(opt.BitrateKbps * 2) + "k" });
+            }
             else
-                args.AddRange(new[] { "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p" });
+            {
+                args.AddRange(new[] { "-crf", preview ? "30" : "18" });
+            }
+            args.AddRange(new[] { "-pix_fmt", "yuv420p" });
+            if (preview) args.AddRange(new[] { "-g", "60" });
+            if (opt != null && opt.Fps > 0.1) args.AddRange(new[] { "-r", N(opt.Fps) });
 
             if (plan.HasAudio) args.AddRange(new[] { "-c:a", "aac", "-b:a", preview ? "96k" : "192k" });
             args.AddRange(new[] { "-movflags", "+faststart", "-t", N(dur), "-y", outputPath });
