@@ -9,8 +9,13 @@ namespace Quiddre
     public enum ClipKind { Video, Image, Audio, Text }
 
     /// <summary>转场。这一版用"入场"的方式实现：片段开头 d 秒内完成过渡，
-    /// 不做时间轴重叠，所以不会打乱后面片段的位置。</summary>
-    public enum TransitionType { None = 0, Dissolve = 1, SlideLeft = 2, SlideUp = 3, SlideDown = 4, ZoomIn = 5 }
+    /// 不做时间轴重叠，所以不会打乱后面片段的位置。
+    /// 编号只往后加，旧工程里的数字含义不能变。</summary>
+    public enum TransitionType
+    {
+        None = 0, Dissolve = 1, SlideLeft = 2, SlideUp = 3, SlideDown = 4, ZoomIn = 5,
+        SlideRight = 6, Whip = 7, Bounce = 8, Diagonal = 9, FadeBlack = 10, FlashWhite = 11
+    }
 
     /// <summary>滤镜预设。枚举值只往后加，别动已有编号，否则旧工程会串味。</summary>
     public enum ColorPreset
@@ -124,6 +129,16 @@ namespace Quiddre
         public double Rotation { get; set; }
         public double FadeIn { get; set; }
         public double FadeOut { get; set; }
+        /// <summary>声音自己的淡入淡出，跟画面色分开，剪映也是分开的两组。</summary>
+        public double AudioFadeIn { get; set; }
+        public double AudioFadeOut { get; set; }
+        /// <summary>倒放：整段按倒序渲染。ffmpeg 会先把整段读进内存，超过 60 秒的片段会自动跳过。</summary>
+        public bool Reverse { get; set; }
+        public bool FlipH { get; set; }
+        public bool FlipV { get; set; }
+        /// <summary>叠加方式：normal / screen / multiply / overlay / softlight / difference / gray。
+        /// 只在片段铺满整段渲染区间时生效，其余情况按普通叠加处理。</summary>
+        public string Blend { get; set; } = "normal";
         public bool Denoise { get; set; }
         public double Pitch { get; set; } = 0;   // -1 低沉 ~ 1 尖细，0 原声
         public TransitionSpec Transition { get; set; } = new TransitionSpec();
@@ -146,6 +161,8 @@ namespace Quiddre
             Id = Guid.NewGuid().ToString("N"), MaterialId = MaterialId, Kind = Kind, Name = Name,
             Start = Start, In = In, Duration = Duration, Speed = Speed, Volume = Volume, Muted = Muted,
             Opacity = Opacity, X = X, Y = Y, Scale = Scale, Rotation = Rotation, FadeIn = FadeIn, FadeOut = FadeOut,
+            AudioFadeIn = AudioFadeIn, AudioFadeOut = AudioFadeOut,
+            Reverse = Reverse, FlipH = FlipH, FlipV = FlipV, Blend = Blend,
             Denoise = Denoise, Pitch = Pitch,
             Transition = new TransitionSpec { Type = Transition.Type, Duration = Transition.Duration },
             Color = new ColorSpec
