@@ -30,6 +30,7 @@
     <Compile Include="$(SharedDir)Presets.cs" Link="Shared\Presets.cs" />
     <Compile Include="$(SharedDir)SelfTest.cs" Link="Shared\SelfTest.cs" />
     <Compile Include="$(SharedDir)EditorApi.cs" Link="Shared\EditorApi.cs" />
+    <Compile Include="$(SharedDir)Studio.cs" Link="Shared\Studio.cs" />
   </ItemGroup>
 
   <ItemGroup>
