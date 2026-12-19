@@ -8,7 +8,8 @@ const TRACK_TYPE = { 0: 'video', 1: 'audio', 2: 'text' };
 const CLIP_KIND = { 0: 'video', 1: 'image', 2: 'audio', 3: 'text' };
 const PRESETS = ['None','Clear','Warm','Cool','Cinema','Mono','Retro','Vivid','Fade'];
 const PRESET_CN = { None:'原片', Clear:'清晰', Warm:'暖阳', Cool:'冷调', Cinema:'电影', Mono:'黑白', Retro:'复古', Vivid:'鲜艳', Fade:'褪色' };
-const TRANS = { None:'无', Dissolve:'溶解', SlideLeft:'左滑', SlideUp:'上滑', SlideDown:'下滑', ZoomIn:'放大' };
+const TRANS = { None:'无', Dissolve:'溶解', SlideLeft:'左滑', SlideUp:'上滑', SlideDown:'下滑', ZoomIn:'放大', SlideRight:'右滑', Whip:'急速甩', Bounce:'弹入', Diagonal:'斜切', FadeBlack:'黑场', FlashWhite:'闪白' };
+const BLENDS = [['normal','正常'],['screen','滤色'],['multiply','正片叠底'],['overlay','叠加'],['softlight','柔光'],['difference','差值'],['gray','去色叠']];
 
 const S = {
   proj: null, tl: null, mats: [], root: '',
@@ -384,7 +385,7 @@ async function pollJob(id, onp) {
   for (let i = 0; i < 3600; i++) {
     const r = await api('/api/job?id=' + encodeURIComponent(id));
     if (onp) onp(r.job.progress || 0);
-    if (r.job.state === 'done' || r.job.state === 'failed') return r.job;
+    if (r.job.state === 'done' || r.job.state === 'failed' || r.job.state === 'partial') return r.job;
     await new Promise(x => setTimeout(x, 500));
   }
   throw new Error('超时');
@@ -407,6 +408,36 @@ $('#vid').addEventListener('timeupdate', () => {
   keepPlayheadVisible();
 });
 $('#vid').addEventListener('ended', () => { S.playing = false; $('#btnPlay').textContent = '▶'; });
+
+/* 拖预览画面定位：剪映要在属性里输数字，这里直接拖 */
+(function () {
+  const box = $('#stageBox');
+  if (!box) return;
+  box.addEventListener('mousedown', e => {
+    const c = sel();
+    if (!c || c.kind === 2 || c.kind === 3) return;
+    e.preventDefault();
+    const rect = box.getBoundingClientRect();
+    const k = (S.tl ? S.tl.width : 1920) / Math.max(1, rect.width);
+    const x0 = e.clientX, y0 = e.clientY, cx = c.x || 0, cy = c.y || 0;
+    box.style.cursor = 'grabbing';
+    const mv = ev => {
+      c.x = Math.round(cx + (ev.clientX - x0) * k);
+      c.y = Math.round(cy + (ev.clientY - y0) * k);
+      const sx = $('#pX'), sy = $('#pY');
+      if (sx) { sx.value = c.x; const v = sx.parentElement.querySelector('.val'); if (v) v.textContent = c.x; }
+      if (sy) { sy.value = c.y; const v = sy.parentElement.querySelector('.val'); if (v) v.textContent = c.y; }
+    };
+    const up = () => {
+      document.removeEventListener('mousemove', mv);
+      document.removeEventListener('mouseup', up);
+      box.style.cursor = '';
+      commit();
+    };
+    document.addEventListener('mousemove', mv);
+    document.addEventListener('mouseup', up);
+  });
+})();
 function keepPlayheadVisible() {
   const x = 96 + S.t * S.pps;
   const el = $('#tl');
@@ -444,6 +475,8 @@ function renderBase(c) {
   if (!c) { box.innerHTML = '<div class="empty-tip">选中时间线上的片段</div>'; return; }
   const mat = S.mats.find(m => m.id === c.materialId);
   const dur = mat ? mat.duration : c.duration;
+  const hasSound = c.kind === 0 || c.kind === 2;
+  const hasPic = c.kind === 0 || c.kind === 1;
   box.innerHTML = `
     <div style="font-size:12px;color:var(--text);margin-bottom:2px">${esc(c.kind===3 ? (c.text?.content||'文字') : (c.name||'片段'))}</div>
     <div style="font-size:11px;color:var(--dim2);margin-bottom:12px">${CLIP_KIND[c.kind] || ''} · 素材 ${dur.toFixed(2)}s</div>
@@ -451,50 +484,74 @@ function renderBase(c) {
     <div class="row"><label>开始</label><input type="range" id="pStart" min="0" max="${Math.max(1, tlLen())}" step="0.05"><span class="val"></span></div>
     <div class="row"><label>时长</label><input type="range" id="pDur" min="0.1" max="${Math.max(1, dur)}" step="0.05"><span class="val"></span></div>
     <div class="row"><label>入点</label><input type="range" id="pIn" min="0" max="${Math.max(0, dur - 0.1)}" step="0.05"><span class="val"></span></div>
-    <div class="row"><label>速度</label><input type="range" id="pSpeed" min="0.25" max="4" step="0.05"><span class="val"></span></div>
-    <div class="row"><label>不透明</label><input type="range" id="pOpa" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>速度</label><input type="range" id="pSpeed" min="0.1" max="8" step="0.05"><span class="val"></span></div>
+    <div class="chiprow" style="margin-top:4px">
+      ${[['0.5','0.5×'],['1','1×'],['1.5','1.5×'],['2','2×'],['3','3×'],['4','4×']].map(([v,n])=>`<div class="chip" data-sp="${v}">${n}</div>`).join('')}
+    </div>
+    ${hasSound ? `
     <div class="hr"></div>
     <div class="sect">声音</div>
     <div class="row"><label>音量</label><input type="range" id="pVol" min="0" max="2" step="0.01"><span class="val"></span></div>
-    <div class="row"><label>淡入</label><input type="range" id="pFi" min="0" max="3" step="0.05"><span class="val"></span></div>
-    <div class="row"><label>淡出</label><input type="range" id="pFo" min="0" max="3" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>声音淡入</label><input type="range" id="pAf" min="0" max="3" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>声音淡出</label><input type="range" id="pAo" min="0" max="3" step="0.05"><span class="val"></span></div>
     <div class="chiprow" style="margin-top:8px">
       <div class="chip ${c.muted?'on':''}" id="pMute">静音</div>
       <div class="chip ${c.denoise?'on':''}" id="pDenoise">降噪</div>
     </div>
     <div class="row"><label>变声</label><input type="range" id="pPitch" min="-1" max="1" step="0.05"><span class="val"></span></div>
+    ` : ''}
+    ${hasPic ? `
     <div class="hr"></div>
     <div class="sect">画面</div>
+    <div class="row"><label>不透明</label><input type="range" id="pOpa" min="0" max="1" step="0.01"><span class="val"></span></div>
+    <div class="row"><label>画面淡入</label><input type="range" id="pFi" min="0" max="3" step="0.05"><span class="val"></span></div>
+    <div class="row"><label>画面淡出</label><input type="range" id="pFo" min="0" max="3" step="0.05"><span class="val"></span></div>
     <div class="row"><label>缩放</label><input type="range" id="pScale" min="0.1" max="3" step="0.01"><span class="val"></span></div>
     <div class="row"><label>横向</label><input type="range" id="pX" min="-960" max="960" step="1"><span class="val"></span></div>
     <div class="row"><label>纵向</label><input type="range" id="pY" min="-540" max="540" step="1"><span class="val"></span></div>
     <div class="row"><label>旋转</label><input type="range" id="pRot" min="-180" max="180" step="1"><span class="val"></span></div>
+    <div class="chiprow" style="margin-top:8px">
+      <div class="chip ${c.reverse?'on':''}" id="pRev">倒放</div>
+      <div class="chip ${c.flipH?'on':''}" id="pFlipH">水平翻转</div>
+      <div class="chip ${c.flipV?'on':''}" id="pFlipV">上下翻转</div>
+    </div>
     <div class="btnrow"><button class="btn ghost" id="pFit">一键铺满</button><button class="btn ghost" id="pResetPos">复位</button></div>
+    <div style="color:var(--dim2);font-size:11px;margin-top:2px">提示：直接拖预览画面也能挪位置。</div>
+    ` : ''}
   `;
   bindRange($('#pStart'), () => c.start, v => { c.start = r2(v); }, '', 0, tlLen(), 0.05);
   bindRange($('#pDur'), () => c.duration, v => { c.duration = r2(v); }, '', 0.1, dur, 0.05);
   bindRange($('#pIn'), () => c.in, v => { c.in = r2(v); }, '', 0, dur, 0.05);
-  bindRange($('#pSpeed'), () => c.speed, v => { c.speed = r2(v); }, '', 0.25, 4, 0.05);
-  bindRange($('#pOpa'), () => c.opacity, v => { c.opacity = r2(v); }, '', 0, 1, 0.01);
-  bindRange($('#pVol'), () => c.volume, v => { c.volume = r2(v); }, '', 0, 2, 0.01);
-  bindRange($('#pFi'), () => c.fadeIn, v => { c.fadeIn = r2(v); }, '', 0, 3, 0.05);
-  bindRange($('#pFo'), () => c.fadeOut, v => { c.fadeOut = r2(v); }, '', 0, 3, 0.05);
-  bindRange($('#pPitch'), () => c.pitch, v => { c.pitch = r2(v); }, '', -1, 1, 0.05);
-  bindRange($('#pScale'), () => c.scale, v => { c.scale = r2(v); }, '', 0.1, 3, 0.01);
-  bindRange($('#pX'), () => c.x, v => { c.x = Math.round(v); }, '', -960, 960, 1);
-  bindRange($('#pY'), () => c.y, v => { c.y = Math.round(v); }, '', -540, 540, 1);
-  bindRange($('#pRot'), () => c.rotation, v => { c.rotation = Math.round(v); }, '', -180, 180, 1);
-
-  $('#pMute').onclick = () => { c.muted = !c.muted; renderProps(); commit(); };
-  $('#pDenoise').onclick = () => { c.denoise = !c.denoise; renderProps(); commit(); };
-  $('#pFit').onclick = () => {
-    const m = S.mats.find(x => x.id === c.materialId);
-    if (!m || !m.width) return;
-    const W = S.tl.width, H = S.tl.height;
-    c.scale = r2(Math.min(W / m.width, H / m.height));
-    c.x = 0; c.y = 0; renderProps(); commit();
-  };
-  $('#pResetPos').onclick = () => { c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; renderProps(); commit(); };
+  bindRange($('#pSpeed'), () => c.speed, v => { c.speed = r2(v); }, '', 0.1, 8, 0.05);
+  box.querySelectorAll('[data-sp]').forEach(ch => ch.onclick = () => { c.speed = +ch.dataset.sp; renderBase(c); commit(); });
+  if ($('#pVol')) {
+    bindRange($('#pVol'), () => c.volume, v => { c.volume = r2(v); }, '', 0, 2, 0.01);
+    bindRange($('#pAf'), () => c.audioFadeIn || 0, v => { c.audioFadeIn = r2(v); }, '', 0, 3, 0.05);
+    bindRange($('#pAo'), () => c.audioFadeOut || 0, v => { c.audioFadeOut = r2(v); }, '', 0, 3, 0.05);
+    bindRange($('#pPitch'), () => c.pitch, v => { c.pitch = r2(v); }, '', -1, 1, 0.05);
+    $('#pMute').onclick = () => { c.muted = !c.muted; renderProps(); commit(); };
+    $('#pDenoise').onclick = () => { c.denoise = !c.denoise; renderProps(); commit(); };
+  }
+  if ($('#pOpa')) {
+    bindRange($('#pOpa'), () => c.opacity, v => { c.opacity = r2(v); }, '', 0, 1, 0.01);
+    bindRange($('#pFi'), () => c.fadeIn, v => { c.fadeIn = r2(v); }, '', 0, 3, 0.05);
+    bindRange($('#pFo'), () => c.fadeOut, v => { c.fadeOut = r2(v); }, '', 0, 3, 0.05);
+    bindRange($('#pScale'), () => c.scale, v => { c.scale = r2(v); }, '', 0.1, 3, 0.01);
+    bindRange($('#pX'), () => c.x, v => { c.x = Math.round(v); }, '', -960, 960, 1);
+    bindRange($('#pY'), () => c.y, v => { c.y = Math.round(v); }, '', -540, 540, 1);
+    bindRange($('#pRot'), () => c.rotation, v => { c.rotation = Math.round(v); }, '', -180, 180, 1);
+    $('#pRev').onclick = () => { c.reverse = !c.reverse; renderBase(c); commit(); };
+    $('#pFlipH').onclick = () => { c.flipH = !c.flipH; renderBase(c); commit(); };
+    $('#pFlipV').onclick = () => { c.flipV = !c.flipV; renderBase(c); commit(); };
+    $('#pFit').onclick = () => {
+      const m = S.mats.find(x => x.id === c.materialId);
+      if (!m || !m.width) return;
+      const W = S.tl.width, H = S.tl.height;
+      c.scale = r2(Math.min(W / m.width, H / m.height));
+      c.x = 0; c.y = 0; renderProps(); commit();
+    };
+    $('#pResetPos').onclick = () => { c.scale = 1; c.x = 0; c.y = 0; c.rotation = 0; renderProps(); commit(); };
+  }
 }
 
 function renderColor(c) {
@@ -571,7 +628,13 @@ function renderFx(c) {
   if (!c) { box.innerHTML = '<div class="empty-tip">选中片段</div>'; return; }
   const tr = c.transition || (c.transition = { type:0, duration:0.5 });
   const dl = c.delogo || { enabled:false, x:0.7, y:0.03, w:0.25, h:0.1 };
+  const bd = c.blend || 'normal';
+  const showBlend = c.kind === 0 || c.kind === 1;
   box.innerHTML = `
+    ${showBlend ? `<div class="sect">混合模式</div>
+    <div class="row"><label>方式</label><select id="blSel">${BLENDS.map(([v, n]) => `<option value="${v}" ${bd===v?'selected':''}>${n}</option>`).join('')}</select></div>
+    <div style="color:var(--dim2);font-size:11px;margin:-2px 0 10px">叠在下面轨道上时生效，片段要铺满画面才有明显效果。</div>
+    <div class="hr"></div>` : ''}
     <div class="sect">转场（入场）</div>
     <div class="chiprow" id="trans">${Object.keys(TRANS).map((k,i)=>`<div class="chip ${tr.type===i?'on':''}" data-t="${i}">${TRANS[k]}</div>`).join('')}</div>
     <div class="row"><label>时长</label><input type="range" id="trDur" min="0.1" max="3" step="0.05"><span class="val"></span></div>
@@ -591,6 +654,7 @@ function renderFx(c) {
   bindRange($('#dlY'), () => dl.y, v => { dl.y = r2(v); setDl(); }, '', 0, 1, 0.01);
   bindRange($('#dlW'), () => dl.w, v => { dl.w = r2(v); setDl(); }, '', 0.02, 1, 0.01);
   bindRange($('#dlH'), () => dl.h, v => { dl.h = r2(v); setDl(); }, '', 0.02, 1, 0.01);
+  if ($('#blSel')) $('#blSel').onchange = e => { c.blend = e.target.value; commit(); toast('混合模式：' + e.target.selectedOptions[0].textContent); };
 }
 
 /* ───────── 工具条动作 ───────── */
@@ -644,6 +708,15 @@ $('#btnAddText').onclick = async () => {
     renderTL(); renderProps(); saveSoon(); invalidatePreview();
   } catch (e) { toast(e.message); }
 };
+$('#btnFreeze').onclick = async () => {
+  if (!S.tl) return;
+  toast('正在取当前画面…', 4000);
+  try {
+    const r = await api('/api/frame/freeze', { t: r2(S.t), duration: 3 });
+    S.tl = r.timeline; S.selId = r.id; renderTL(); renderProps(); saveSoon(); invalidatePreview();
+    toast('已定格，默认 3 秒，可以在基础页改时长');
+  } catch (e) { toast(e.message, 4000); }
+};
 $('#btnFit').onclick = fitTimeline;
 function fitTimeline() {
   const len = tlLen();
@@ -677,6 +750,17 @@ $('#aiSilence').onclick = async () => {
     }
     toast('静音共 ' + r.segments.map(s => (s.end - s.start).toFixed(2) + 's').join(' / '), 6000);
   } catch (e) { toast(e.message); }
+};
+$('#aiCleanup').onclick = async () => {
+  const c = sel(); if (!c || !c.materialId) return toast('先选中要清理的说话片段');
+  toast('正在找停顿…', 10000);
+  try {
+    const r = await api('/api/ai/cleanup', { id: c.id, pad: 0.08 });
+    if (!r.removed) return toast(r.message || '没找到停顿', 4000);
+    S.tl = r.timeline; S.selId = (r.ids && r.ids[0]) || null;
+    renderTL(); renderProps(); saveSoon(); invalidatePreview();
+    toast(`去掉 ${r.removed} 段停顿，省 ${r.saved} 秒，切成 ${r.pieces} 段`, 4000);
+  } catch (e) { toast(e.message, 5000); }
 };
 $('#aiScenes').onclick = async () => {
   const c = sel(); if (!c || !c.materialId) return toast('先选中画面片段');
@@ -726,6 +810,26 @@ $('#btnTts').onclick = async () => {
 
 /* ───────── 顶栏 ───────── */
 $('#btnSave').onclick = async () => { try { await api('/api/save', {}); toast('已保存'); } catch (e) { toast(e.message); } };
+$('#btnJson').onclick = async () => {
+  try {
+    const r = await api('/api/project/json');
+    openModal('工程文本', `
+      <div style="color:var(--dim);font-size:12px;margin-bottom:8px">工程就存成下面两个 JSON，可以直接改。写坏了会被拒绝，不会毁掉原工程。</div>
+      <div class="sect">project.json（画布、主题）</div>
+      <textarea id="jP" rows="4" style="font-family:ui-monospace,Menlo,monospace;font-size:11px;width:100%"></textarea>
+      <div class="sect">timeline.json（轨道、片段、效果）</div>
+      <textarea id="jT" rows="16" style="font-family:ui-monospace,Menlo,monospace;font-size:11px;width:100%"></textarea>
+    `, [
+      { t: '关闭', cls: 'btn ghost' },
+      { t: '保存并重载', cls: 'btn gold', fn: async () => {
+          const rs = await api('/api/project/json', { project: $('#jP').value, timeline: $('#jT').value });
+          applyState(rs.state); S.selId = null; invalidatePreview(); toast('已重载');
+        } }
+    ]);
+    $('#jP').value = r.project;
+    $('#jT').value = r.timeline;
+  } catch (e) { toast(e.message, 5000); }
+};
 $('#btnPreview').onclick = () => { makePreview(); };
 
 $('#btnNew').onclick = () => {
@@ -801,32 +905,116 @@ $('#btnCanvas').onclick = () => {
 };
 
 $('#btnExport').onclick = () => {
-  openModal('导出视频', `
-    <div class="row"><label>尺寸</label><input type="text" id="eSize" value="${S.tl.width}×${S.tl.height}" readonly></div>
-    <div class="row"><label>时长</label><input type="text" value="${tlLen().toFixed(2)} 秒" readonly></div>
-    <div class="sect">输出路径（留空则存到工程 export 目录）</div>
-    <div class="row"><input type="text" id="eOut" placeholder="/home/user/视频/成片.mp4"></div>
+  const fps0 = S.tl.fps || 30;
+  openModal('导出', `
+    <div class="row"><label>画布</label><input type="text" value="${S.tl.width}×${S.tl.height} · ${tlLen().toFixed(2)}s" readonly style="flex:1"></div>
+    <div class="row"><label>格式</label><select id="eFmt"><option value="mp4">MP4（H.264）</option><option value="gif">GIF 动图</option></select></div>
+    <div class="row"><label>帧率</label><input type="number" id="eFps" value="${fps0}" min="12" max="120"></div>
+    <div class="row"><label>码率</label><input type="text" id="eBr" placeholder="留空=自动，单位 kbps，如 8000"></div>
+    <div class="row"><label>编码速度</label><select id="ePreset">
+      <option value="">默认</option><option value="ultrafast">最快，体积大</option>
+      <option value="fast">快</option><option value="medium">均衡</option><option value="slow">慢，体积小</option>
+    </select></div>
+    <div class="sect">一次出多画幅（勾上就按顺序各出一条）</div>
+    <div class="chiprow" id="eRatios">
+      <div class="chip" data-r="9:16">9:16 竖</div>
+      <div class="chip" data-r="16:9">16:9 横</div>
+      <div class="chip" data-r="1:1">1:1 方</div>
+      <div class="chip" data-r="4:5">4:5 竖</div>
+    </div>
+    <div class="sect">输出路径（留空＝工程 export 目录）</div>
+    <div class="row"><input type="text" id="eOut" placeholder="例：D:\\视频\\成片.mp4（多画幅留空即可）"></div>
     <div class="bar" id="eBar" style="display:none"><i></i></div>
-    <div id="eMsg" style="color:var(--dim);font-size:12px;min-height:18px"></div>
+    <div id="eMsg" style="color:var(--dim);font-size:12px;min-height:18px;word-break:break-all"></div>
   `, [
     { t: '关闭', cls: 'btn ghost' },
+    { t: '批量出片…', cls: 'btn ghost' },
     { t: '开始导出', cls: 'btn gold', id: 'eGo' }
   ]);
+  $$('#eRatios .chip').forEach(ch => ch.onclick = () => ch.classList.toggle('on'));
+  $$('#mFooter .btn')[1].onclick = () => batchDialog();
+
   $('#eGo').onclick = async () => {
-    $('#eGo').disabled = true;
-    $('#eBar').style.display = 'block';
+    const go = $('#eGo'); go.disabled = true;
+    const bar = $('#eBar'), msg = $('#eMsg');
+    bar.style.display = 'block';
+    const fps = +$('#eFps').value || 0;
+    const br = Math.round(+$('#eBr').value || 0);
+    const preset = $('#ePreset').value;
+    const gif = $('#eFmt').value === 'gif';
+    const ratios = $$('#eRatios .chip.on').map(x => x.dataset.r);
+    const out = $('#eOut').value.trim();
     try {
-      const r = await api('/api/render', { out: $('#eOut').value.trim() || undefined });
-      const job = await pollJob(r.jobId, p => { $('#eBar > i').style.width = p + '%'; $('#eMsg').textContent = '导出中 ' + Math.round(p) + '%'; });
-      if (job.state === 'done') {
-        $('#eMsg').innerHTML = `完成：<a href="/api/file?path=${encodeURIComponent(job.file)}" download style="color:var(--gold)">下载 ${escapeHtml(job.file.split('/').pop())}</a>（${(job.elapsed||0).toFixed(1)}s）`;
+      if (ratios.length) {
+        const r = await api('/api/render/multi', { ratios, bitrate: br, preset, fps, dir: (out && !/\.[a-z0-9]{2,5}$/i.test(out)) ? out : undefined });
+        msg.textContent = `共 ${r.count} 条，排队中…`;
+        const job = await pollJob(r.jobId, p => {
+          bar.firstElementChild.style.width = p + '%';
+          msg.textContent = `多画幅导出 ${Math.round(p)}%（${r.count} 条）`;
+        });
+        if (job.files && job.files.length) {
+          msg.innerHTML = job.files.map(f => `<a href="/api/file?path=${encodeURIComponent(f)}" download style="color:var(--gold)">${esc(f.split(/[\\/]/).pop())}</a>`).join('<br>');
+        } else {
+          msg.textContent = '失败：' + (job.detail || job.error || '没有成品');
+        }
+        renderTL();
       } else {
-        $('#eMsg').textContent = '失败：' + (job.error || '未知错误');
+        const r = await api('/api/render', { out: out || undefined, fps, bitrate: br, preset, gif });
+        const job = await pollJob(r.jobId, p => { bar.firstElementChild.style.width = p + '%'; msg.textContent = '导出中 ' + Math.round(p) + '%'; });
+        if (job.state === 'done') {
+          msg.innerHTML = `完成：<a href="/api/file?path=${encodeURIComponent(job.file)}" download style="color:var(--gold)">下载 ${esc((job.file || '').split(/[\\/]/).pop())}</a>（${(job.elapsed || 0).toFixed(1)}s）`;
+        } else {
+          msg.textContent = '失败：' + (job.error || '未知错误');
+        }
       }
-    } catch (e) { $('#eMsg').textContent = '失败：' + e.message; }
-    $('#eGo').disabled = false;
+    } catch (e) { msg.textContent = '失败：' + e.message; }
+    go.disabled = false;
   };
 };
+
+/* 批量出片：一个工程当模板，一份表格出多条成片 */
+function batchDialog() {
+  openModal('批量出片', `
+    <div style="color:var(--dim);font-size:12px;margin-bottom:8px">
+      工程当模板。文字里写 <b>{{标题}}</b> 这种占位符，下面每行数据出一条片。每条都会自动清掉重新排，原工程文字最后会还原。
+    </div>
+    <div class="row"><label>文件名前缀</label><input type="text" id="bPre" placeholder="如 上新，可留空"></div>
+    <div class="sect">数据（第一行表头，逗号或 Tab 分隔）</div>
+    <textarea id="bRows" rows="10" placeholder="标题,价格&#10;古法红糖,19.9&#10;手工皂,9.9"></textarea>
+    <div class="row"><label>码率</label><input type="text" id="bBr" placeholder="留空=自动，kbps"></div>
+    <div class="bar" id="bBar" style="display:none"><i></i></div>
+    <div id="bMsg" style="color:var(--dim);font-size:12px;min-height:18px;word-break:break-all"></div>
+  `, [
+    { t: '关闭', cls: 'btn ghost' },
+    { t: '开始批量', cls: 'btn gold', id: 'bGo' }
+  ]);
+  $('#bGo').onclick = async () => {
+    const text = $('#bRows').value.trim();
+    if (!text) return toast('先粘数据');
+    const lines = text.split(/\r?\n/).filter(l => l.trim());
+    const sep = lines[0].indexOf('\t') >= 0 ? '\t' : /[,，]/;
+    const head = lines[0].split(sep).map(s => s.trim());
+    const rows = lines.slice(1).map(l => {
+      const v = l.split(sep), o = {};
+      head.forEach((h, i) => o[h] = (v[i] || '').trim());
+      return o;
+    }).filter(o => Object.values(o).some(Boolean));
+    if (!rows.length) return toast('只有表头，没有数据行');
+    $('#bGo').disabled = true; $('#bBar').style.display = 'block';
+    try {
+      const r = await api('/api/batch/render', { rows, prefix: $('#bPre').value.trim(), bitrate: Math.round(+$('#bBr').value || 0) });
+      const job = await pollJob(r.jobId, p => {
+        $('#bBar > i').style.width = p + '%';
+        $('#bMsg').textContent = `进行中 ${Math.round(p)}%（共 ${r.count} 条）`;
+      });
+      const got = (job.files || []).length;
+      $('#bMsg').innerHTML = `完成 ${got} / ${r.count} 条，存在<br>${esc(r.dir)}` + (job.detail ? '<br><span style="color:#e06">' + esc(job.detail) + '</span>' : '');
+      toast('批量完成');
+      renderTL(); renderProps();
+    } catch (e) { $('#bMsg').textContent = '失败：' + e.message; }
+    $('#bGo').disabled = false;
+  };
+}
 const escapeHtml = esc;
 
 /* ───────── 素材导入（文件浏览器） ───────── */
@@ -954,5 +1142,13 @@ window.addEventListener('resize', () => { fitStage(); renderTL(); });
   await reload();
   fitStage();
   fitTimeline();
+  // 支持 ?sel=片段id&pane=fx 直接定位，方便截图和排错
+  const q = new URLSearchParams(location.search);
+  if (q.get('sel')) { S.selId = q.get('sel'); renderProps(); }
+  if (q.get('pane')) {
+    const btn = $(`.tabs button[data-pane="${q.get('pane')}"]`);
+    if (btn) btn.click();
+  }
+  if (q.get('modal') === 'export') $('#btnExport').click();
   if (S.tl && S.tl.tracks.reduce((n, t) => n + t.clips.length, 0) > 0) showStill();
 })();
