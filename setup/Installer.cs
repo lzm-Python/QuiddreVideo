@@ -215,7 +215,7 @@ static class Program
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(SetupKey))
         {
             k.SetValue("DisplayName", AppName);
-            k.SetValue("DisplayVersion", "1.6.0");
+            k.SetValue("DisplayVersion", "1.7.0");
             k.SetValue("Publisher", "Quiddre (LZM)");
             k.SetValue("InstallLocation", dir);
             k.SetValue("DisplayIcon", exe);
