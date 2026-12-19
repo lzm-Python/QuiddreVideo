@@ -220,6 +220,8 @@ namespace Quiddre
         public int Height { get; set; } = 1080;
         public double Fps { get; set; } = 30;
         public string Background { get; set; } = "#000000";
+        /// <summary>界面主题：dark / light，随工程走，换电脑打开同一工程也一致。</summary>
+        public string UiTheme { get; set; }
         public string Created { get; set; } = DateTime.Now.ToString("s");
         public string Updated { get; set; } = DateTime.Now.ToString("s");
     }
